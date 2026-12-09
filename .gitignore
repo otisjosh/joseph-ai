@@ -6,3 +6,6 @@ __pycache__/
 .ruff_cache/
 data/
 .DS_Store
+
+workspace/
+integrations.json

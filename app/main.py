@@ -17,7 +17,8 @@ from app import agent, providers, research
 from app.config import Settings
 from app.config import settings as default_settings
 from app.db import Database
-from app.instructions import system_prompt
+from app.instructions import agent_prompt, system_prompt
+from app.integrations import IntegrationRegistry
 from app.knowledge import (
     Document,
     KnowledgeStore,
@@ -33,8 +34,10 @@ from app.limits import (
     RequestSizeLimitMiddleware,
 )
 from app.memory import Conversation, ConversationStore, Message
+from app.sandbox import Sandbox
 from app.search import web_search_ready
 from app.tools import ToolContext, available_tool_names
+from app.workspace import Workspace
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_MESSAGE_CHARS = 12_000
@@ -48,6 +51,7 @@ class ConversationCreate(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
     provider: Literal["local", "cloud"] | None = None
+    agent: bool = False
 
 
 class DocumentCreate(BaseModel):
@@ -87,6 +91,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store.purge_expired(app_settings.joseph_retention_days)
     knowledge = KnowledgeStore(database)
     knowledge.initialize()
+    workspace = Workspace(
+        app_settings.joseph_workspace_dir,
+        app_settings.joseph_workspace_max_bytes,
+        app_settings.joseph_workspace_max_read_bytes,
+        app_settings.joseph_workspace_max_write_bytes,
+        allow_delete=app_settings.joseph_agent_allow_delete,
+    )
+    sandbox = Sandbox(app_settings)
+    integrations = IntegrationRegistry.from_file(app_settings.joseph_integrations_file)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -102,11 +115,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.11.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.12.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store
     app.state.knowledge = knowledge
+    app.state.workspace = workspace
+    app.state.sandbox = sandbox
+    app.state.integrations = integrations
 
     app.add_middleware(
         RequestSizeLimitMiddleware, max_bytes=app_settings.joseph_max_request_bytes
@@ -161,6 +177,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "enabled": app_settings.joseph_research_enabled,
                 "max_queries": app_settings.joseph_research_max_queries,
                 "max_sources": app_settings.joseph_research_max_sources,
+            },
+            "agent": {
+                "enabled": app_settings.joseph_agent_enabled
+                and app_settings.joseph_tools_enabled,
+                "sandbox": sandbox.backend(),
+                "integrations": integrations.names(),
+                "workspace": str(workspace.root),
+                "max_rounds": app_settings.joseph_agent_max_tool_rounds,
+                "delete_enabled": app_settings.joseph_agent_allow_delete,
             },
             "voice": {"input": "browser", "output": "browser"},
             "knowledge": {
@@ -311,19 +336,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "/api/conversations/{conversation_id}/messages", response_model=ChatResponse
     )
     def send_message(conversation_id: str, payload: ChatRequest) -> ChatResponse:
+        _require_agent_mode(app_settings, payload.agent)
         conversation = _require_conversation(store, conversation_id)
         provider = payload.provider or conversation.provider
         try:
             model = providers.resolve(provider, app_settings)
         except providers.ProviderNotConfigured as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        context = ToolContext(
+            knowledge,
+            provider,
+            app_settings,
+            workspace=workspace,
+            sandbox=sandbox,
+            integrations=integrations,
+            agent=payload.agent,
+        )
         retrieval = retrieve(knowledge, provider, payload.message, app_settings)
         messages = _build_messages(
             store,
             conversation,
             payload.message,
             app_settings.joseph_history_limit,
-            base_prompt=system_prompt(available_tool_names(app_settings)),
+            base_prompt=_prompt_for(app_settings, context),
             knowledge_context=retrieval.context,
         )
         user_message = store.add_message(
@@ -332,7 +367,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user_message is None:
             raise HTTPException(status_code=404, detail="Conversation not found.")
 
-        context = ToolContext(knowledge, provider, app_settings)
         try:
             content, tool_uses = agent.complete(
                 provider, messages, app_settings, context
@@ -365,19 +399,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/conversations/{conversation_id}/messages/stream")
     def stream_message(conversation_id: str, payload: ChatRequest) -> StreamingResponse:
+        _require_agent_mode(app_settings, payload.agent)
         conversation = _require_conversation(store, conversation_id)
         provider = payload.provider or conversation.provider
         try:
             model = providers.resolve(provider, app_settings)
         except providers.ProviderNotConfigured as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        context = ToolContext(
+            knowledge,
+            provider,
+            app_settings,
+            workspace=workspace,
+            sandbox=sandbox,
+            integrations=integrations,
+            agent=payload.agent,
+        )
         retrieval = retrieve(knowledge, provider, payload.message, app_settings)
         messages = _build_messages(
             store,
             conversation,
             payload.message,
             app_settings.joseph_history_limit,
-            base_prompt=system_prompt(available_tool_names(app_settings)),
+            base_prompt=_prompt_for(app_settings, context),
             knowledge_context=retrieval.context,
         )
         user_message = store.add_message(
@@ -397,7 +441,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     {"sources": retrieval.sources, "warning": retrieval.warning},
                 )
             parts: list[str] = []
-            context = ToolContext(knowledge, provider, app_settings)
             try:
                 for event in agent.stream(provider, messages, app_settings, context):
                     if event.kind == "delta":
@@ -551,9 +594,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/chat", response_model=StatelessChatResponse)
     def chat(payload: ChatRequest) -> StatelessChatResponse:
+        _require_agent_mode(app_settings, payload.agent)
         provider = payload.provider or app_settings.joseph_default_provider
+        context = ToolContext(
+            knowledge,
+            provider,
+            app_settings,
+            workspace=workspace,
+            sandbox=sandbox,
+            integrations=integrations,
+            agent=payload.agent,
+        )
         retrieval = retrieve(knowledge, provider, payload.message, app_settings)
-        prompt = system_prompt(available_tool_names(app_settings))
+        prompt = _prompt_for(app_settings, context)
         if retrieval.context:
             prompt = f"{prompt}\n\n{retrieval.context}"
         messages = [
@@ -564,7 +617,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             model = providers.resolve(provider, app_settings)
         except providers.ProviderNotConfigured as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        context = ToolContext(knowledge, provider, app_settings)
         try:
             content, tool_uses = agent.complete(
                 provider, messages, app_settings, context
@@ -581,6 +633,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     return app
+
+
+def _require_agent_mode(settings: Settings, requested: bool) -> None:
+    if requested and (
+        not settings.joseph_agent_enabled or not settings.joseph_tools_enabled
+    ):
+        raise HTTPException(status_code=403, detail="Agent mode is not enabled.")
+
+
+def _prompt_for(settings: Settings, context: ToolContext) -> str:
+    prompt = system_prompt(available_tool_names(settings, context))
+    if context.agent and settings.joseph_tools_enabled:
+        backend = context.sandbox.backend() if context.sandbox else None
+        names = context.integrations.names() if context.integrations else []
+        prompt = f"{prompt}\n\n{agent_prompt(backend, names)}"
+    return prompt
 
 
 async def _purge_loop(store: ConversationStore, retention_days: int) -> None:

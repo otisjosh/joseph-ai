@@ -33,6 +33,16 @@ class StubProvider:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 outer.requests.append(body)
 
+                if self.path == "/integration/echo":
+                    self._json(
+                        200,
+                        {
+                            "method": "POST",
+                            "authorization": self.headers.get("Authorization", ""),
+                            "body": body,
+                        },
+                    )
+                    return
                 if outer.fail_next:
                     self._json(500, {"error": {"message": "stub failure"}})
                     return
@@ -122,6 +132,30 @@ class StubProvider:
                     and "calculate" in tool_names
                 ):
                     tool_call = ("calculate", '{"expression": "2 + 2"}')
+                elif (
+                    not tool_messages
+                    and "write a file" in message
+                    and "write_file" in tool_names
+                ):
+                    tool_call = (
+                        "write_file",
+                        '{"path": "notes.txt", "content": "hello from the agent"}',
+                    )
+                elif (
+                    not tool_messages
+                    and "run python" in message
+                    and "run_python" in tool_names
+                ):
+                    tool_call = ("run_python", '{"code": "print(6 * 7)"}')
+                elif (
+                    not tool_messages
+                    and "call integration" in message
+                    and "call_integration" in tool_names
+                ):
+                    tool_call = (
+                        "call_integration",
+                        '{"name": "stub", "method": "GET", "path": "/integration/echo"}',
+                    )
                 if tool_call:
                     if body.get("stream"):
                         self._tool_stream(body.get("model", "stub"), *tool_call)
@@ -139,6 +173,16 @@ class StubProvider:
                     self._completion(content, body.get("model", "stub"))
 
             def do_GET(self) -> None:
+                if self.path.startswith("/integration/echo"):
+                    self._json(
+                        200,
+                        {
+                            "method": "GET",
+                            "authorization": self.headers.get("Authorization", ""),
+                            "path": self.path,
+                        },
+                    )
+                    return
                 if self.path.startswith("/graph/v1/paper/search"):
                     outer.academic_requests += 1
                     if outer.fail_academic:

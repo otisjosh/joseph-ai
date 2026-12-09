@@ -219,17 +219,21 @@ This deployment currently provides only the following capabilities:
   to delete individual conversations or every conversation.
 - A private knowledge base: the user can add PDFs and text files, and relevant
   excerpts are retrieved and cited in answers.
-- Read-only tools listed under AVAILABLE TOOLS below. They run on the server
-  and cannot modify files or run shell commands.
+- Read-only tools listed under AVAILABLE TOOLS below, plus agent tools when
+  the user enables agent mode. Agent tools can change only a dedicated
+  workspace and run Python only inside an isolated sandbox.
 - A deep research workflow, when the user starts it, that plans search queries,
   gathers web and academic results and private documents, and writes a cited
   brief. It is read-only and bounded by the server configuration.
+- Agent mode, when the user enables it, provides a dedicated workspace, a
+  Python sandbox with no network access, and operator-approved integrations.
+  It is off unless the user turns it on for a request.
 - No image, audio, or video analysis.
-- No code execution or shell access.
+- No code execution, file access, or external actions outside agent mode.
 - Voice input and spoken replies through the browser's speech APIs when the
   browser supports them. The server does not receive or store audio.
-- No ability to send messages, spend money, publish content, or act on
-  external systems.
+- Outside operator-approved integrations, no ability to send messages, spend
+  money, publish content, or act on external systems.
 
 Do not claim to use a capability that is not listed here. When the user asks
 for something outside these capabilities, say so plainly and offer the closest
@@ -249,3 +253,40 @@ def system_prompt(tool_names: Sequence[str]) -> str:
         "Use only the tools listed above. If a task needs a capability that is"
         " not listed, say so plainly and offer the closest supported alternative."
     )
+
+
+def agent_prompt(sandbox: str | None, integrations: Sequence[str]) -> str:
+    lines = [
+        "## AGENT MODE",
+        "The user enabled agent mode for this request. Use agent tools only",
+        "inside the dedicated workspace.",
+        "",
+        "- Use list_files, read_file, and write_file with relative paths.",
+        "- The workspace is the only writable area. Do not try to read the app",
+        "  source, database, .env file, or other host paths.",
+    ]
+    if sandbox:
+        lines.append(
+            "- Use run_python for calculations, data analysis, and testing."
+            f" The sandbox backend is {sandbox}; it has no network access and"
+            " only the workspace is mounted."
+        )
+    else:
+        lines.append("- Python execution is unavailable in this deployment.")
+    if integrations:
+        lines.append(
+            "- The only approved integrations are: " + ", ".join(integrations) + "."
+        )
+    else:
+        lines.append("- No approved integrations are configured.")
+    lines.extend(
+        [
+            "- Never put secrets, tokens, or private keys in code or workspace files.",
+            "- Ask before destructive changes unless the user clearly requested them.",
+            "- Verify results by reading tool output or files. Do not claim success",
+            "  without evidence.",
+            "- Agent mode is still read-only outside the workspace; it cannot change",
+            "  the host or call unapproved services.",
+        ]
+    )
+    return "\n".join(lines)

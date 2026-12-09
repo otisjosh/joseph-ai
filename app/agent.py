@@ -7,8 +7,6 @@ from app import providers
 from app.config import Settings
 from app.tools import ToolContext, available_tool_specs, execute
 
-MAX_ROUNDS = 3
-
 
 @dataclass(frozen=True)
 class AgentEvent:
@@ -34,10 +32,15 @@ def complete(
         completion = providers.complete(provider, messages, settings)
         return completion.content, []
 
-    specs = available_tool_specs(settings)
+    specs = available_tool_specs(settings, context)
     working: list[dict[str, object]] = list(messages)
     uses: list[ToolUse] = []
-    for round_index in range(settings.joseph_max_tool_rounds):
+    rounds = (
+        settings.joseph_agent_max_tool_rounds
+        if context.agent
+        else settings.joseph_max_tool_rounds
+    )
+    for round_index in range(rounds):
         try:
             completion = providers.complete_with_tools(
                 provider, working, specs, settings
@@ -72,9 +75,14 @@ def stream(
         yield from _stream_plain(provider, messages, settings)
         return
 
-    specs = available_tool_specs(settings)
+    specs = available_tool_specs(settings, context)
     working: list[dict[str, object]] = list(messages)
-    for round_index in range(settings.joseph_max_tool_rounds):
+    rounds = (
+        settings.joseph_agent_max_tool_rounds
+        if context.agent
+        else settings.joseph_max_tool_rounds
+    )
+    for round_index in range(rounds):
         calls: dict[int, dict[str, str]] = {}
         content_parts: list[str] = []
         try:

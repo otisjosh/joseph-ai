@@ -100,7 +100,7 @@
           <div class="prompts" id="prompts">
             <button type="button">Explain a hard idea simply</button>
             <button type="button">Draft a plan for my week</button>
-            <button type="button">Review this piece of code</button>
+            <button type="button" data-agent="true">Review this piece of code</button>
             <button type="button" data-research="true">Research a question with me</button>
           </div>
         </div>
@@ -111,6 +111,10 @@
         <div class="composer-inner">
           <textarea id="input" rows="1" maxlength="12000" placeholder="Ask JOSEPH anything…" aria-label="Message"></textarea>
           <div class="composer-tools">
+            <button class="research-toggle" id="agent-toggle" type="button" aria-pressed="false" title="Use the workspace, Python sandbox, and approved integrations">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13 5l-2 14"/></svg>
+              <span>Agent</span>
+            </button>
             <button class="research-toggle" id="research-toggle" type="button" aria-pressed="false" title="Plan searches and write a cited research brief">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2.2 5-4.8 2 2.2-5 4.8-2z"/></svg>
               <span>Research</span>

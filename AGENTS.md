@@ -18,8 +18,10 @@ disposable database whose name contains `test`:
 JOSEPH_TEST_DATABASE_URL=postgresql://user:password@127.0.0.1:5432/joseph_test pytest
 ```
 
-OCR tests skip unless the `tesseract` binary is installed. CI installs
-`tesseract-ocr` and runs a PostgreSQL service.
+OCR tests skip unless the `tesseract` binary is installed. Sandbox tests skip
+unless `bubblewrap` works or Docker can reach the configured image; install
+`bubblewrap` or run `docker pull python:3.12-slim`. CI installs
+`tesseract-ocr` and `bubblewrap`, pulls the image, and runs a PostgreSQL service.
 
 ## Architecture
 
@@ -30,7 +32,13 @@ OCR tests skip unless the `tesseract` binary is installed. CI installs
 - `app/knowledge.py` — chunking, embeddings, retrieval, PDF extraction, and OCR.
 - `app/db.py` — SQLite/PostgreSQL adapter; translates `?` placeholders for
   PostgreSQL and exposes `insert_id` for inserts.
-- `app/tools.py` — read-only tools; `app/search.py` — web and academic search.
+- `app/tools.py` — read-only tools plus agent-mode tools; `app/search.py` — web
+  and academic search.
+- `app/workspace.py` — path-safe workspace files with size and symlink checks.
+- `app/sandbox.py` — bubblewrap/Docker Python sandbox with no network and
+  resource limits.
+- `app/integrations.py` — operator-approved HTTP allowlist with server-side
+  credentials.
 - `app/research.py` — deep research workflow: query planning, source gathering,
   deduplication, and a cited brief streamed over SSE.
 - `app/instructions.py` — system prompt and the live tool manifest.
@@ -50,4 +58,14 @@ OCR tests skip unless the `tesseract` binary is installed. CI installs
 - Deep research is read-only. It plans queries with the model, searches web,
   academic, and knowledge sources, then streams a brief without tools. Keep the
   query, source, and context caps in place.
+- Agent tools are only offered when a request sets `agent: true` and
+  `JOSEPH_AGENT_ENABLED` is true. Normal chat must stay read-only.
+- The workspace is the only writable area. Keep path resolution, symlink
+  rejection, quotas, and per-file limits in place. Never point it at the app
+  source, database, home directory, or repository root.
+- Python execution fails closed. Do not replace the sandbox with a plain
+  subprocess. Keep `--network none`/`--unshare-all`, read-only system mounts,
+  dropped capabilities, and resource limits.
+- Approved integrations are allowlists, not open proxies. Validate method and
+  path, do not follow redirects, cap responses, and keep tokens server-side.
 - The frontend is framework-free and lives in `app/static/`.

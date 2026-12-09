@@ -4,6 +4,7 @@ const state = {
   currentId: null,
   provider: localStorage.getItem("joseph.provider") || "local",
   research: localStorage.getItem("joseph.research") === "true",
+  agent: localStorage.getItem("joseph.agent") === "true",
   meta: null,
   busy: false,
   uploading: false,
@@ -49,6 +50,7 @@ const el = {
   charCount: document.getElementById("char-count"),
   providerButtons: Array.from(document.querySelectorAll("[data-provider]")),
   researchToggle: document.getElementById("research-toggle"),
+  agentToggle: document.getElementById("agent-toggle"),
   mic: document.getElementById("mic"),
   speakToggle: document.getElementById("speak-toggle"),
   voiceEnabled: document.getElementById("voice-enabled"),
@@ -72,7 +74,7 @@ async function init() {
   }
   if (!["local", "cloud"].includes(state.provider)) state.provider = "local";
   updateProviderUI();
-  updateResearchUI();
+  updateModeUI();
   await loadDocuments();
   await loadConversations();
   if (state.conversations.length > 0) {
@@ -141,6 +143,7 @@ function bindEvents() {
     const button = event.target.closest("button");
     if (!button) return;
     if (button.dataset.research === "true") setResearch(true);
+    if (button.dataset.agent === "true") setAgent(true);
     el.input.value = button.textContent;
     autosize();
     el.input.focus();
@@ -151,6 +154,7 @@ function bindEvents() {
   });
 
   el.researchToggle.addEventListener("click", () => setResearch(!state.research));
+  el.agentToggle.addEventListener("click", () => setAgent(!state.agent));
 
   el.addDocument.addEventListener("click", () => el.documentInput.click());
 
@@ -397,24 +401,49 @@ function showEmpty() {
 function setResearch(enabled) {
   if (enabled && state.meta?.research && !state.meta.research.enabled) return;
   state.research = Boolean(enabled);
+  if (state.research) state.agent = false;
   localStorage.setItem("joseph.research", String(state.research));
-  updateResearchUI();
+  localStorage.setItem("joseph.agent", String(state.agent));
+  updateModeUI();
 }
 
-function updateResearchUI() {
-  const configured = !state.meta?.research || state.meta.research.enabled !== false;
-  if (!configured) state.research = false;
-  el.researchToggle.disabled = !configured;
+function setAgent(enabled) {
+  if (enabled && state.meta?.agent && state.meta.agent.enabled === false) return;
+  state.agent = Boolean(enabled);
+  if (state.agent) state.research = false;
+  localStorage.setItem("joseph.agent", String(state.agent));
+  localStorage.setItem("joseph.research", String(state.research));
+  updateModeUI();
+}
+
+function updateModeUI() {
+  const researchConfigured = !state.meta?.research || state.meta.research.enabled !== false;
+  const agentConfigured = !state.meta?.agent || state.meta.agent.enabled !== false;
+  if (!researchConfigured) state.research = false;
+  if (!agentConfigured) state.agent = false;
+  if (state.agent && state.research) state.research = false;
+  localStorage.setItem("joseph.research", String(state.research));
+  localStorage.setItem("joseph.agent", String(state.agent));
+
+  el.researchToggle.disabled = !researchConfigured;
+  el.agentToggle.disabled = !agentConfigured;
   el.researchToggle.classList.toggle("active", state.research);
+  el.agentToggle.classList.toggle("active", state.agent);
   el.researchToggle.setAttribute("aria-pressed", String(state.research));
-  el.input.placeholder = state.research
-    ? "Ask for a research brief…"
-    : "Ask JOSEPH anything…";
+  el.agentToggle.setAttribute("aria-pressed", String(state.agent));
+  const workspace = state.meta?.agent?.workspace || "workspace";
+  const sandbox = state.meta?.agent?.sandbox || "unavailable";
+  el.agentToggle.title = `Agent mode · workspace: ${workspace} · Python: ${sandbox}`;
+  el.input.placeholder = state.agent
+    ? "Give JOSEPH a task…"
+    : state.research
+      ? "Ask for a research brief…"
+      : "Ask JOSEPH anything…";
   if (state.meta) el.statusText.textContent = providerStatusText();
 }
 
 function providerStatusText() {
-  const mode = state.research ? "Research · " : "";
+  const mode = state.agent ? "Agent · " : state.research ? "Research · " : "";
   const provider = state.provider === "local" ? "Local inference" : "Cloud inference";
   return `${mode}${provider} ready`;
 }
@@ -465,7 +494,8 @@ async function send(rawText) {
   if (!text || state.busy) return;
 
   stopSpeaking();
-  const useResearch = state.research;
+  const useAgent = state.agent;
+  const useResearch = !useAgent && state.research;
   let conversationId = state.currentId;
   let userElement = null;
   let assistantElement = null;
@@ -497,6 +527,7 @@ async function send(rawText) {
 
     await consumeStream(conversationId, text, {
       path: useResearch ? "research" : "messages/stream",
+      agent: useAgent,
       onDelta: (delta) => {
         content += delta;
         contentElement.innerHTML = renderMarkdown(content);
@@ -555,6 +586,7 @@ async function consumeStream(conversationId, text, handlers) {
     onTool,
     onStep,
     path = "messages/stream",
+    agent = false,
   } = handlers;
   const controller = new AbortController();
   state.controller = controller;
@@ -564,7 +596,11 @@ async function consumeStream(conversationId, text, handlers) {
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: text, provider: state.provider }),
+      body: JSON.stringify({
+        message: text,
+        provider: state.provider,
+        ...(agent ? { agent: true } : {}),
+      }),
       signal: controller.signal,
     },
   );
@@ -678,7 +714,13 @@ function addToolNote(article, info) {
   const note = document.createElement("div");
   note.className = "tool-note";
   note.textContent = `Tool · ${info.name}`;
-  if (info.arguments) note.title = info.arguments;
+  if (info.arguments) {
+    const detail =
+      typeof info.arguments === "string"
+        ? info.arguments
+        : JSON.stringify(info.arguments);
+    note.title = detail.length > 500 ? `${detail.slice(0, 500)}…` : detail;
+  }
   const content = article.querySelector(".content");
   article.insertBefore(note, content);
 }

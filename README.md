@@ -25,6 +25,8 @@ machine.
   through Semantic Scholar, with cited URLs.
 - Deep research mode: plans search queries, gathers web, academic, and local
   sources, shows every step, and writes a cited brief.
+- Agent mode: a dedicated workspace for file management, Python execution in
+  an isolated no-network sandbox, and operator-approved HTTP integrations.
 
 ## Behavior and capabilities
 
@@ -32,9 +34,11 @@ JOSEPH runs with a detailed system prompt covering identity, reasoning, research
 honesty, safety, memory, and agent conduct. The prompt also carries a
 ground-truth capability list, so the model does not claim tools it does not
 have. Today that means chat, conversation memory, the private knowledge base,
-read-only tools, optional web and academic search, deep research, and browser
-voice. There is no media analysis, code execution, custom voice model, or
-external action capability.
+read-only tools, optional web and academic search, deep research, agent mode,
+and browser voice. There is no media analysis or custom voice model. Code
+execution, file access, and external actions are limited to agent mode: a
+dedicated workspace, an isolated no-network Python sandbox, and
+operator-approved integrations.
 
 ## Requirements
 
@@ -44,6 +48,8 @@ external action capability.
 - PostgreSQL 14+ only if you set `JOSEPH_DATABASE_URL`
 - [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) for scanned PDFs
   (`tesseract-ocr` on Debian/Ubuntu); text PDFs work without it
+- [bubblewrap](https://github.com/containers/bubblewrap) or Docker for agent
+  mode's Python sandbox; without either, agent file tools still work
 
 ## 1. Configure
 
@@ -114,7 +120,7 @@ curl -s -X POST http://127.0.0.1:8000/api/documents \
 
 The sidebar accepts PDFs and text-like files: `.pdf`, `.txt`, `.md`,
 `.markdown`, `.csv`, `.json`, and `.log`. PDFs use their text layer; scanned
-PDFs need OCR, which is not supported yet. Uploads are capped at 2 MB by
+PDFs use OCR when Tesseract is installed. Uploads are capped at 2 MB by
 default, and extracted text is capped at 256 KB. Text is split into chunks of
 about 1,200 characters and embedded with the provider's embedding model. Each
 answer lists the documents that contributed context, and those citations are
@@ -142,12 +148,16 @@ JOSEPH can call a small, read-only tool set while answering:
 | `calculate` | Evaluates basic arithmetic, including `sqrt`, `round`, `min`, `max`, `pi`, and `e`. |
 | `search_knowledge` | Searches the private knowledge base and returns cited excerpts. |
 
-Tools run inside the server process. They cannot write files, run shell
-commands, or contact external services. The agent loops at most
-`JOSEPH_MAX_TOOL_ROUNDS` times. If the provider or model does not support tool
-calls, JOSEPH falls back to a plain answer. Tool activity appears in the chat as
-a small `Tool · calculate` note. Set `JOSEPH_TOOLS_ENABLED=false` to turn the
-loop off.
+These tools are read-only and run inside the server process. They cannot write
+files, run shell commands, or contact external services. The agent loops at
+most `JOSEPH_MAX_TOOL_ROUNDS` times. If the provider or model does not support
+tool calls, JOSEPH falls back to a plain answer. Tool activity appears in the
+chat as a small `Tool · calculate` note. Set `JOSEPH_TOOLS_ENABLED=false` to
+turn the loop off.
+
+Agent mode adds a separate set of workspace, sandbox, and integration tools. It
+is only available when the user turns it on for a request; see **Agent mode**
+below.
 
 ## 5. Voice
 
@@ -207,7 +217,74 @@ message. Research is read-only and bounded by `JOSEPH_RESEARCH_MAX_SOURCES` and
 `JOSEPH_RESEARCH_MAX_CONTEXT_CHARS`. It needs at least one of web search,
 academic search, or the knowledge base.
 
-## 7. Test
+## 7. Agent mode
+
+Turn on **Agent** in the composer and send a task. Agent mode is opt-in for
+that request; normal chat remains read-only. The chat and streaming endpoints
+also accept `"agent": true` for one request.
+
+### Workspace and file tools
+
+The agent can list, read, and write files below `JOSEPH_WORKSPACE_DIR`
+(default `workspace/`). Paths are relative, `..` and absolute paths are
+rejected, symlinks are refused, and the workspace has a size quota. Deleting
+files is off unless `JOSEPH_AGENT_ALLOW_DELETE=true`. Use a dedicated
+directory, never your home directory or the repository root.
+
+### Python sandbox
+
+`run_python` runs code in a separate process with:
+
+- no network access;
+- only the workspace mounted read-write;
+- a read-only system image with no app source, database, `.env`, or secrets;
+- memory, CPU, process, file-size, output, and timeout limits;
+- a temporary code directory that is removed after the run.
+
+JOSEPH prefers **bubblewrap** when it works:
+
+```bash
+sudo apt-get install bubblewrap
+```
+
+Otherwise it uses **Docker** when the configured image is already present:
+
+```bash
+docker pull python:3.12-slim
+# or, for pandas/numpy/matplotlib:
+docker build -t joseph-sandbox:latest sandbox/
+```
+
+The default `python:3.12-slim` image contains the standard library only.
+Build `sandbox/Dockerfile` for pandas, numpy, and matplotlib. Set
+`JOSEPH_SANDBOX_IMAGE=joseph-sandbox:latest` if you built the image.
+`JOSEPH_SANDBOX_BACKEND=auto` prefers bubblewrap and falls back to Docker. If
+neither is available, `run_python` is not offered; workspace file tools still
+work. `JOSEPH_SANDBOX_BACKEND=none` disables Python explicitly.
+
+Python code can create, change, and remove files in the workspace even when the
+`delete_file` tool is off. The sandbox is the security boundary; the file tools
+are a safer interface for common operations.
+
+### Approved integrations
+
+Copy the example and edit the allowlist:
+
+```bash
+cp integrations.example.json integrations.json
+```
+
+Each entry defines a base URL, allowed methods, allowed path prefixes, and an
+optional token environment variable. The server adds the token; the model never
+sees it. Only the listed methods and paths are accepted, redirects are not
+followed, and responses are capped. `integrations.json` is ignored by git. The
+example reads `GITHUB_TOKEN` from the environment; set it in `.env` or the
+service environment before using that integration.
+
+Agent mode is still read-only outside the workspace: it cannot change the host
+or call unapproved services.
+
+## 8. Test
 
 ```bash
 pip install -r requirements-dev.txt
@@ -215,12 +292,14 @@ pytest
 ruff check app tests
 ```
 
-The 72 default tests run against a local OpenAI-compatible stub server that
-implements chat completions, embeddings, and search, so they exercise the real
-HTTP client paths without calling Ollama, OpenAI, or a search provider. PDF
-extraction is tested with a generated PDF fixture. OCR tests run when the
-`tesseract` binary is installed, and three PostgreSQL integration tests run when
-`JOSEPH_TEST_DATABASE_URL` points at a disposable database:
+The default tests run against a local OpenAI-compatible stub server that
+implements chat completions, embeddings, search, and integration endpoints, so
+they exercise the real HTTP client paths without calling Ollama, OpenAI, or an
+external service. PDF extraction is tested with a generated PDF fixture. OCR
+tests run when the `tesseract` binary is installed. Sandbox tests run when
+bubblewrap or Docker with the configured image is available; otherwise they
+skip. Three PostgreSQL integration tests run when `JOSEPH_TEST_DATABASE_URL`
+points at a disposable database:
 
 ```bash
 JOSEPH_TEST_DATABASE_URL=postgresql://user:password@127.0.0.1:5432/joseph_test pytest
@@ -229,12 +308,14 @@ JOSEPH_TEST_DATABASE_URL=postgresql://user:password@127.0.0.1:5432/joseph_test p
 ## API
 
 All routes except `/health` and `/` are JSON. Conversation routes use the
-server's configured provider unless a request names one explicitly.
+server's configured provider unless a request names one explicitly. The
+message and streaming routes accept `"agent": true` to enable agent tools for
+that request; normal chat stays read-only.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Liveness probe |
-| `GET` | `/api/meta` | App name, provider availability, models, retention, knowledge status |
+| `GET` | `/api/meta` | App name, providers, models, retention, knowledge, research, and agent status |
 | `GET` | `/api/conversations` | List conversations, newest activity first |
 | `POST` | `/api/conversations` | Create a conversation (`title`, `provider`) |
 | `GET` | `/api/conversations/{id}` | Read a conversation and its messages |
@@ -274,6 +355,10 @@ curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/messag
 curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/research" \
   -H "Content-Type: application/json" \
   -d '{"message":"Compare quorum reads with leader election"}'
+
+curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/messages/stream" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Analyze the CSV in the workspace","agent":true}'
 ```
 
 ## Memory and retrieval
@@ -320,7 +405,7 @@ dedicated vector index.
 | `JOSEPH_CHUNK_OVERLAP` | `200` | Overlap when a paragraph must be split |
 | `JOSEPH_MAX_DOCUMENT_BYTES` | `262144` | Maximum extracted text size |
 | `JOSEPH_MAX_UPLOAD_BYTES` | `2097152` | Maximum raw upload size |
-| `JOSEPH_TOOLS_ENABLED` | `true` | Enable the read-only tool loop |
+| `JOSEPH_TOOLS_ENABLED` | `true` | Enable all tool loops, including agent tools |
 | `JOSEPH_MAX_TOOL_ROUNDS` | `3` | Maximum tool rounds before a final answer |
 | `JOSEPH_MAX_DOCUMENT_CHUNKS` | `400` | Maximum chunks per document |
 | `JOSEPH_OCR_ENABLED` | `true` | OCR scanned PDFs that have no text layer |
@@ -340,6 +425,24 @@ dedicated vector index.
 | `JOSEPH_RESEARCH_MAX_QUERIES` | `3` | Search angles planned per brief |
 | `JOSEPH_RESEARCH_MAX_SOURCES` | `12` | Sources kept for the brief |
 | `JOSEPH_RESEARCH_MAX_CONTEXT_CHARS` | `12000` | Source context sent to the model |
+| `JOSEPH_AGENT_ENABLED` | `true` | Offer opt-in agent mode |
+| `JOSEPH_AGENT_MAX_TOOL_ROUNDS` | `8` | Tool rounds allowed in agent mode |
+| `JOSEPH_AGENT_ALLOW_DELETE` | `false` | Offer the `delete_file` tool |
+| `JOSEPH_WORKSPACE_DIR` | `workspace` | Dedicated agent workspace |
+| `JOSEPH_WORKSPACE_MAX_BYTES` | `20000000` | Total workspace quota |
+| `JOSEPH_WORKSPACE_MAX_READ_BYTES` | `100000` | Maximum file read |
+| `JOSEPH_WORKSPACE_MAX_WRITE_BYTES` | `200000` | Maximum file write |
+| `JOSEPH_SANDBOX_BACKEND` | `auto` | `auto`, `bwrap`, `docker`, or `none` |
+| `JOSEPH_SANDBOX_TIMEOUT_SECONDS` | `20` | Python execution timeout |
+| `JOSEPH_SANDBOX_MEMORY_MB` | `512` | Python memory limit |
+| `JOSEPH_SANDBOX_CPUS` | `1.0` | Docker CPU limit |
+| `JOSEPH_SANDBOX_MAX_OUTPUT_BYTES` | `20000` | Combined stdout/stderr cap |
+| `JOSEPH_SANDBOX_MAX_CODE_BYTES` | `50000` | Maximum Python source size |
+| `JOSEPH_SANDBOX_IMAGE` | `python:3.12-slim` | Docker image used for Python |
+| `JOSEPH_INTEGRATIONS_FILE` | `integrations.json` | Approved integration allowlist |
+| `JOSEPH_INTEGRATIONS_TIMEOUT_SECONDS` | `15` | Integration request timeout |
+| `JOSEPH_INTEGRATIONS_MAX_RESPONSE_BYTES` | `20000` | Integration response cap |
+| `JOSEPH_INTEGRATIONS_MAX_BODY_BYTES` | `20000` | Integration request body cap |
 | `JOSEPH_RATE_LIMIT_PER_MINUTE` | `60` | Per-IP API budget; `0` disables it |
 | `JOSEPH_MAX_CONCURRENT_REQUESTS` | `16` | In-flight API requests before fast `503` |
 | `JOSEPH_MAX_REQUEST_BYTES` | `3145728` | Maximum request body size (above the 2 MB upload cap) |
@@ -374,6 +477,18 @@ prompt labels them as data and asks the model to ignore instructions inside
 them, but review cited material before acting on it. Research has no write
 access; it cannot send messages, change files, or act on external systems.
 
+Agent mode is opt-in per request and is the only part of JOSEPH that can change
+files or call approved integrations. Keep `JOSEPH_WORKSPACE_DIR` dedicated to files
+the agent may touch; never point it at your home directory, the repository, or
+the database directory. Python execution is offered only when bubblewrap or
+Docker passes the availability check. The sandbox has no network, no app
+secrets, and only the workspace is writable, but Python can still modify or
+remove workspace files. Review the workspace before and after a task. Do not
+run the server as root, and keep Docker socket access limited to trusted users.
+Approved integrations are operator decisions: every allowed method and path is
+a permission you grant to the model. Start with read-only `GET` access, use
+environment variables for tokens, and review `integrations.json` before use.
+
 ## Roadmap
 
 - **Intelligent memory** — SQLite or PostgreSQL conversation memory, retention,
@@ -382,7 +497,9 @@ access; it cannot send messages, change files, or act on external systems.
 - **Advanced intelligence** — a bounded read-only tool loop with a clock,
   calculator, knowledge search, web search, and academic search, plus a deep
   research workflow that plans queries, gathers sources, and writes a cited
-  brief: done. External write actions and code execution: next.
+  brief: done. Agent mode with a dedicated workspace, sandboxed Python, and
+  operator-approved integrations: done. Approval workflows and richer
+  integrations: next.
 - **Knowledge** — local PDF/text retrieval with citations, Tavily or SearXNG
   web search, Semantic Scholar paper search, and SQLite or PostgreSQL storage:
   done. A dedicated vector index for very large collections: next.

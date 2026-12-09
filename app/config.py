@@ -41,9 +41,47 @@ class Settings(BaseSettings):
     joseph_ocr_dpi: int = Field(default=200, ge=100, le=400)
     joseph_ocr_language: str = Field(default="eng", pattern=r"^[a-z]{3}(\+[a-z]{3})*$")
 
-    # Tool calling. Tools are read-only and run inside the server process.
+    # Tool calling. Read-only tools run inside the server process. Agent mode
+    # adds workspace, sandbox, and approved-integration tools for that request.
     joseph_tools_enabled: bool = True
     joseph_max_tool_rounds: int = Field(default=3, ge=1, le=8)
+    joseph_agent_enabled: bool = True
+    joseph_agent_max_tool_rounds: int = Field(default=8, ge=1, le=16)
+    joseph_agent_allow_delete: bool = False
+
+    # Agent workspace. The agent can only read and write below this directory.
+    # Use a dedicated directory, never your home directory or the repository root.
+    joseph_workspace_dir: Path = Path("workspace")
+    joseph_workspace_max_bytes: int = Field(
+        default=20_000_000, ge=10_000, le=500_000_000
+    )
+    joseph_workspace_max_read_bytes: int = Field(
+        default=100_000, ge=1_000, le=2_000_000
+    )
+    joseph_workspace_max_write_bytes: int = Field(
+        default=200_000, ge=1_000, le=2_000_000
+    )
+
+    # Python sandbox. auto prefers bubblewrap, then Docker. If neither is
+    # available, run_python is not offered and file tools still work.
+    joseph_sandbox_backend: Literal["auto", "bwrap", "docker", "none"] = "auto"
+    joseph_sandbox_timeout_seconds: int = Field(default=20, ge=1, le=120)
+    joseph_sandbox_memory_mb: int = Field(default=512, ge=128, le=4096)
+    joseph_sandbox_cpus: float = Field(default=1.0, gt=0, le=4)
+    joseph_sandbox_max_output_bytes: int = Field(default=20_000, ge=1_000, le=100_000)
+    joseph_sandbox_max_code_bytes: int = Field(default=50_000, ge=1_000, le=200_000)
+    joseph_sandbox_image: str = "python:3.12-slim"
+
+    # Operator-approved HTTP integrations. The registry file is optional; when
+    # absent, call_integration is not offered.
+    joseph_integrations_file: str = "integrations.json"
+    joseph_integrations_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    joseph_integrations_max_response_bytes: int = Field(
+        default=20_000, ge=1_000, le=200_000
+    )
+    joseph_integrations_max_body_bytes: int = Field(
+        default=20_000, ge=1_000, le=200_000
+    )
 
     # Web and academic search. Web search stays off until a provider is set.
     joseph_search_provider: Literal["none", "tavily", "searxng"] = "none"

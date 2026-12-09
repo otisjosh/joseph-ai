@@ -7,7 +7,7 @@ import httpx
 
 from app.config import Settings
 
-USER_AGENT = "JOSEPH-AI/0.11 (+https://github.com/otisjosh/joseph-ai)"
+USER_AGENT = "JOSEPH-AI/0.12 (+https://github.com/otisjosh/joseph-ai)"
 
 
 class SearchError(RuntimeError):

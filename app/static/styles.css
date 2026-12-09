@@ -1054,6 +1054,11 @@ button { font: inherit; color: inherit; }
   .composer-foot { justify-content: flex-end; }
 }
 
+@media (max-width: 620px) {
+  .research-toggle span { display: none; }
+  .research-toggle { padding: 0 8px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

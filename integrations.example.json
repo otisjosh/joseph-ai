@@ -1,0 +1,13 @@
+{
+  "integrations": {
+    "github": {
+      "description": "Read repository metadata and issues",
+      "base_url": "https://api.github.com",
+      "token_env": "GITHUB_TOKEN",
+      "auth_header": "Authorization",
+      "auth_prefix": "Bearer ",
+      "allowed_methods": ["GET"],
+      "allowed_paths": ["/repos/otisjosh/joseph-ai"]
+    }
+  }
+}
