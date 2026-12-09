@@ -3,6 +3,7 @@ const state = {
   documents: [],
   currentId: null,
   provider: localStorage.getItem("joseph.provider") || "local",
+  research: localStorage.getItem("joseph.research") === "true",
   meta: null,
   busy: false,
   uploading: false,
@@ -47,6 +48,7 @@ const el = {
   send: document.getElementById("send"),
   charCount: document.getElementById("char-count"),
   providerButtons: Array.from(document.querySelectorAll("[data-provider]")),
+  researchToggle: document.getElementById("research-toggle"),
   mic: document.getElementById("mic"),
   speakToggle: document.getElementById("speak-toggle"),
   voiceEnabled: document.getElementById("voice-enabled"),
@@ -70,6 +72,7 @@ async function init() {
   }
   if (!["local", "cloud"].includes(state.provider)) state.provider = "local";
   updateProviderUI();
+  updateResearchUI();
   await loadDocuments();
   await loadConversations();
   if (state.conversations.length > 0) {
@@ -137,6 +140,7 @@ function bindEvents() {
   el.prompts.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
+    if (button.dataset.research === "true") setResearch(true);
     el.input.value = button.textContent;
     autosize();
     el.input.focus();
@@ -145,6 +149,8 @@ function bindEvents() {
   el.providerButtons.forEach((button) => {
     button.addEventListener("click", () => setProvider(button.dataset.provider));
   });
+
+  el.researchToggle.addEventListener("click", () => setResearch(!state.research));
 
   el.addDocument.addEventListener("click", () => el.documentInput.click());
 
@@ -388,6 +394,31 @@ function showEmpty() {
   el.input.focus();
 }
 
+function setResearch(enabled) {
+  if (enabled && state.meta?.research && !state.meta.research.enabled) return;
+  state.research = Boolean(enabled);
+  localStorage.setItem("joseph.research", String(state.research));
+  updateResearchUI();
+}
+
+function updateResearchUI() {
+  const configured = !state.meta?.research || state.meta.research.enabled !== false;
+  if (!configured) state.research = false;
+  el.researchToggle.disabled = !configured;
+  el.researchToggle.classList.toggle("active", state.research);
+  el.researchToggle.setAttribute("aria-pressed", String(state.research));
+  el.input.placeholder = state.research
+    ? "Ask for a research brief…"
+    : "Ask JOSEPH anything…";
+  if (state.meta) el.statusText.textContent = providerStatusText();
+}
+
+function providerStatusText() {
+  const mode = state.research ? "Research · " : "";
+  const provider = state.provider === "local" ? "Local inference" : "Cloud inference";
+  return `${mode}${provider} ready`;
+}
+
 function setProvider(provider) {
   if (provider === "cloud" && state.meta && !state.meta.cloud_configured) return;
   state.provider = provider;
@@ -412,7 +443,7 @@ function updateProviderUI() {
 
   if (state.meta) {
     el.statusDot.className = "status-dot ok";
-    el.statusText.textContent = `${state.provider === "local" ? "Local inference" : "Cloud inference"} ready`;
+    el.statusText.textContent = providerStatusText();
   }
 }
 
@@ -434,6 +465,7 @@ async function send(rawText) {
   if (!text || state.busy) return;
 
   stopSpeaking();
+  const useResearch = state.research;
   let conversationId = state.currentId;
   let userElement = null;
   let assistantElement = null;
@@ -463,26 +495,26 @@ async function send(rawText) {
     let sources = [];
     let warning = null;
 
-    await consumeStream(
-      conversationId,
-      text,
-      (delta) => {
+    await consumeStream(conversationId, text, {
+      path: useResearch ? "research" : "messages/stream",
+      onDelta: (delta) => {
         content += delta;
         contentElement.innerHTML = renderMarkdown(content);
         scrollToBottom();
       },
-      (detail) => {
+      onError: (detail) => {
         streamError = detail;
       },
-      (info) => {
+      onDone: (info) => {
         doneInfo = info;
       },
-      (info) => {
+      onSources: (info) => {
         sources = info.sources || [];
         warning = info.warning || null;
       },
-      (tool) => addToolNote(assistantElement, tool),
-    );
+      onTool: (tool) => addToolNote(assistantElement, tool),
+      onStep: (step) => addResearchStep(assistantElement, step),
+    });
 
     assistantElement.classList.remove("streaming");
     if (streamError) throw new Error(streamError);
@@ -492,7 +524,7 @@ async function send(rawText) {
     speak(content);
     await loadConversations();
     el.statusDot.className = "status-dot ok";
-    el.statusText.textContent = `${state.provider === "local" ? "Local inference" : "Cloud inference"} ready`;
+    el.statusText.textContent = providerStatusText();
   } catch (error) {
     if (error.name === "AbortError") {
       userElement?.remove();
@@ -514,20 +546,21 @@ async function send(rawText) {
   }
 }
 
-async function consumeStream(
-  conversationId,
-  text,
-  onDelta,
-  onError,
-  onDone,
-  onSources,
-  onTool,
-) {
+async function consumeStream(conversationId, text, handlers) {
+  const {
+    onDelta,
+    onError,
+    onDone,
+    onSources,
+    onTool,
+    onStep,
+    path = "messages/stream",
+  } = handlers;
   const controller = new AbortController();
   state.controller = controller;
 
   const response = await fetch(
-    `/api/conversations/${conversationId}/messages/stream`,
+    `/api/conversations/${conversationId}/${path}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -567,6 +600,8 @@ async function consumeStream(
         onSources(event.data);
       } else if (event.event === "tool") {
         onTool(event.data);
+      } else if (event.event === "step") {
+        onStep?.(event.data);
       }
     }
   }
@@ -617,6 +652,27 @@ function addMessageElement(role, content, options = {}) {
   return article;
 }
 
+function addResearchStep(article, info) {
+  if (!article || !info) return;
+  let trace = article.querySelector(".research-steps");
+  if (!trace) {
+    trace = document.createElement("div");
+    trace.className = "research-steps";
+    article.insertBefore(trace, article.querySelector(".content"));
+  }
+  const line = document.createElement("div");
+  line.className = `research-step ${info.step || ""}`.trim();
+  line.textContent = info.label || "Working";
+  if (info.detail) {
+    const detail = document.createElement("span");
+    detail.className = "research-detail";
+    detail.textContent = ` · ${info.detail}`;
+    line.append(detail);
+  }
+  trace.append(line);
+  scrollToBottom();
+}
+
 function addToolNote(article, info) {
   if (!article) return;
   const note = document.createElement("div");
@@ -638,13 +694,21 @@ function addMessageFooter(article, content, model, sources = [], warning = null)
     foot.append(badge);
   }
 
+  const sourceLabel = (source) => source.name || source.title || "Source";
   if (sources.length > 0) {
-    const names = [...new Set(sources.map((source) => source.name))];
+    const names = [...new Set(sources.map(sourceLabel))];
     const badge = document.createElement("span");
     badge.className = "sources";
     badge.textContent = `Sources · ${names.join(", ")}`;
     badge.title = sources
-      .map((source) => `${source.name} (${Math.round(source.score * 100)}% match)`)
+      .map((source) => {
+        const parts = [sourceLabel(source)];
+        if (source.url) parts.push(source.url);
+        if (typeof source.score === "number") {
+          parts.push(`${Math.round(source.score * 100)}% match`);
+        }
+        return parts.join(" · ");
+      })
       .join("\n");
     foot.append(badge);
   }
@@ -673,6 +737,36 @@ function addMessageFooter(article, content, model, sources = [], warning = null)
 
   foot.append(copy);
   article.append(foot);
+
+  const links = sources
+    .map((source) => ({
+      label: sourceLabel(source),
+      href: safeHttpUrl(source.url),
+    }))
+    .filter((link) => link.href);
+  if (links.length > 0) {
+    const list = document.createElement("div");
+    list.className = "source-links";
+    for (const link of links) {
+      const anchor = document.createElement("a");
+      anchor.href = link.href;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.textContent = link.label;
+      list.append(anchor);
+    }
+    article.append(list);
+  }
+}
+
+function safeHttpUrl(value) {
+  if (!value) return "";
+  try {
+    const url = new URL(value, window.location.origin);
+    return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+  } catch {
+    return "";
+  }
 }
 
 function addErrorMessage(detail) {

@@ -757,6 +757,29 @@ button { font: inherit; color: inherit; }
   color: var(--accent-deep);
 }
 
+.research-steps {
+  display: grid;
+  gap: 5px;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-left: 2px solid var(--rule);
+}
+
+.research-step {
+  font-family: var(--mono);
+  font-size: 0.56rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.research-step.warning { color: var(--accent); }
+.research-step .research-detail {
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ink-faint);
+}
+
 .tool-note {
   margin: 0 0 6px;
   font-family: var(--mono);
@@ -803,6 +826,27 @@ button { font: inherit; color: inherit; }
 }
 
 .msg-foot .knowledge-warning { color: var(--accent); }
+
+.source-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 7px;
+}
+
+.source-links a {
+  font-family: var(--mono);
+  font-size: 0.55rem;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  text-decoration: none;
+  border-bottom: 1px solid var(--rule);
+}
+
+.source-links a:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
 
 /* ── Composer ─────────────────────────────────────────────── */
 
@@ -887,6 +931,41 @@ button { font: inherit; color: inherit; }
 @keyframes voice-pulse {
   50% { opacity: 0.35; }
 }
+
+.research-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 10px;
+  background: transparent;
+  border: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 0.55rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.research-toggle svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.research-toggle:hover:not(:disabled) { color: var(--ink); border-color: var(--ink-soft); }
+.research-toggle.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+.research-toggle:disabled { opacity: 0.35; cursor: not-allowed; }
 
 .send {
   display: grid;

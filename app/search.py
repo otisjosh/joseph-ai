@@ -7,11 +7,20 @@ import httpx
 
 from app.config import Settings
 
-USER_AGENT = "JOSEPH-AI/0.8 (+https://github.com/otisjosh/joseph-ai)"
+USER_AGENT = "JOSEPH-AI/0.11 (+https://github.com/otisjosh/joseph-ai)"
 
 
 class SearchError(RuntimeError):
     """Raised when a search provider cannot return usable results."""
+
+
+def web_search_ready(settings: Settings) -> bool:
+    """Return whether the configured web provider has what it needs."""
+    if settings.joseph_search_provider == "tavily":
+        return bool(settings.joseph_search_api_key)
+    if settings.joseph_search_provider == "searxng":
+        return bool(settings.joseph_search_base_url)
+    return False
 
 
 @dataclass(frozen=True)

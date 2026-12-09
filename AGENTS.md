@@ -31,6 +31,8 @@ OCR tests skip unless the `tesseract` binary is installed. CI installs
 - `app/db.py` — SQLite/PostgreSQL adapter; translates `?` placeholders for
   PostgreSQL and exposes `insert_id` for inserts.
 - `app/tools.py` — read-only tools; `app/search.py` — web and academic search.
+- `app/research.py` — deep research workflow: query planning, source gathering,
+  deduplication, and a cited brief streamed over SSE.
 - `app/instructions.py` — system prompt and the live tool manifest.
 - `tests/stub_provider.py` — local OpenAI-compatible HTTP server used by tests.
   Tests exercise real HTTP client paths; do not mock provider calls.
@@ -45,4 +47,7 @@ OCR tests skip unless the `tesseract` binary is installed. CI installs
   PostgreSQL; tables are created on startup.
 - OCR is bounded by `JOSEPH_OCR_MAX_PAGES`, `JOSEPH_OCR_DPI`, and
   `JOSEPH_OCR_LANGUAGE`. The upload and extracted-text limits still apply.
+- Deep research is read-only. It plans queries with the model, searches web,
+  academic, and knowledge sources, then streams a brief without tools. Keep the
+  query, source, and context caps in place.
 - The frontend is framework-free and lives in `app/static/`.

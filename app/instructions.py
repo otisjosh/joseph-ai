@@ -215,12 +215,15 @@ humanity."
 This deployment currently provides only the following capabilities:
 
 - Chat through a local Ollama model or the OpenAI API, selected per request.
-- Persistent conversation memory stored in SQLite on the host machine, with
-  controls to delete individual conversations or every conversation.
+- Persistent conversation memory stored in SQLite or PostgreSQL, with controls
+  to delete individual conversations or every conversation.
 - A private knowledge base: the user can add PDFs and text files, and relevant
   excerpts are retrieved and cited in answers.
 - Read-only tools listed under AVAILABLE TOOLS below. They run on the server
   and cannot modify files or run shell commands.
+- A deep research workflow, when the user starts it, that plans search queries,
+  gathers web and academic results and private documents, and writes a cited
+  brief. It is read-only and bounded by the server configuration.
 - No image, audio, or video analysis.
 - No code execution or shell access.
 - Voice input and spoken replies through the browser's speech APIs when the

@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     joseph_academic_search_enabled: bool = False
     joseph_academic_base_url: str = "https://api.semanticscholar.org"
 
+    # Deep research. The workflow plans queries, gathers sources, and writes a
+    # cited brief. Every step is read-only and bounded by these limits.
+    joseph_research_enabled: bool = True
+    joseph_research_max_queries: int = Field(default=3, ge=1, le=6)
+    joseph_research_max_sources: int = Field(default=12, ge=1, le=30)
+    joseph_research_max_context_chars: int = Field(default=12000, ge=2000, le=40000)
+
     # Request controls. A rate limit of 0 disables it.
     joseph_rate_limit_per_minute: int = Field(default=60, ge=0, le=10000)
     joseph_max_concurrent_requests: int = Field(default=16, ge=1, le=1000)

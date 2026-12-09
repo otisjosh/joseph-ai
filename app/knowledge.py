@@ -340,6 +340,34 @@ def ingest(
     )
 
 
+def find_chunks(
+    store: KnowledgeStore,
+    provider: str,
+    message: str,
+    settings: Settings,
+) -> tuple[list[RetrievedChunk], str | None]:
+    """Return matching chunks and a non-fatal warning when search is unavailable."""
+    if not settings.joseph_knowledge_enabled:
+        return [], None
+    model = providers.embedding_model(provider, settings)
+    if store.count(provider, model) == 0:
+        return [], None
+    try:
+        vector = providers.embed(provider, [message], settings)[0]
+    except providers.ProviderError as exc:
+        return [], f"Knowledge search is unavailable: {exc}"
+    return (
+        store.search(
+            provider,
+            model,
+            vector,
+            settings.joseph_knowledge_chunks,
+            settings.joseph_knowledge_min_score,
+        ),
+        None,
+    )
+
+
 def retrieve(
     store: KnowledgeStore,
     provider: str,
@@ -347,26 +375,9 @@ def retrieve(
     settings: Settings,
 ) -> Retrieval:
     """Return retrieved context, its sources, and a non-fatal warning if any."""
-    if not settings.joseph_knowledge_enabled:
-        return Retrieval(context=None, sources=[], warning=None)
-    model = providers.embedding_model(provider, settings)
-    if store.count(provider, model) == 0:
-        return Retrieval(context=None, sources=[], warning=None)
-    try:
-        vector = providers.embed(provider, [message], settings)[0]
-    except providers.ProviderError as exc:
-        return Retrieval(
-            context=None,
-            sources=[],
-            warning=f"Knowledge search is unavailable: {exc}",
-        )
-    matches = store.search(
-        provider,
-        model,
-        vector,
-        settings.joseph_knowledge_chunks,
-        settings.joseph_knowledge_min_score,
-    )
+    matches, warning = find_chunks(store, provider, message, settings)
+    if warning:
+        return Retrieval(context=None, sources=[], warning=warning)
     if not matches:
         return Retrieval(context=None, sources=[], warning=None)
     sources: list[dict[str, object]] = [

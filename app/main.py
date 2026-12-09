@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import agent, providers
+from app import agent, providers, research
 from app.config import Settings
 from app.config import settings as default_settings
 from app.db import Database
@@ -33,6 +33,7 @@ from app.limits import (
     RequestSizeLimitMiddleware,
 )
 from app.memory import Conversation, ConversationStore, Message
+from app.search import web_search_ready
 from app.tools import ToolContext, available_tool_names
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -101,7 +102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.10.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.11.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store
@@ -155,6 +156,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "web_provider": app_settings.joseph_search_provider,
                 "web_enabled": "web_search" in available_tool_names(app_settings),
                 "academic_enabled": app_settings.joseph_academic_search_enabled,
+            },
+            "research": {
+                "enabled": app_settings.joseph_research_enabled,
+                "max_queries": app_settings.joseph_research_max_queries,
+                "max_sources": app_settings.joseph_research_max_sources,
             },
             "voice": {"input": "browser", "output": "browser"},
             "knowledge": {
@@ -430,6 +436,101 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 provider=provider,
                 model=model,
                 sources=retrieval.sources or None,
+            )
+            completed = True
+            yield _sse(
+                "done",
+                {
+                    "conversation_id": conversation.id,
+                    "message_id": assistant_message.id if assistant_message else None,
+                    "provider": provider,
+                    "model": model,
+                },
+            )
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/conversations/{conversation_id}/research")
+    def research_conversation(
+        conversation_id: str, payload: ChatRequest
+    ) -> StreamingResponse:
+        if not app_settings.joseph_research_enabled:
+            raise HTTPException(status_code=404, detail="Deep research is not enabled.")
+        conversation = _require_conversation(store, conversation_id)
+        provider = payload.provider or conversation.provider
+        try:
+            model = providers.resolve(provider, app_settings)
+        except providers.ProviderNotConfigured as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if not (
+            web_search_ready(app_settings)
+            or app_settings.joseph_academic_search_enabled
+            or app_settings.joseph_knowledge_enabled
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Deep research needs web search, academic search, or the"
+                    " knowledge base."
+                ),
+            )
+
+        user_message = store.add_message(
+            conversation.id, "user", payload.message, provider=provider
+        )
+        if user_message is None:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+
+        def events() -> Iterator[str]:
+            completed = False
+            yield _sse(
+                "meta", {"conversation_id": conversation.id, "provider": provider}
+            )
+            parts: list[str] = []
+            sources: list[dict[str, object]] = []
+            try:
+                for event in research.stream(
+                    provider, payload.message, app_settings, knowledge
+                ):
+                    if event.kind == "step":
+                        yield _sse("step", event.data)
+                    elif event.kind == "sources":
+                        raw = event.data.get("sources")
+                        sources = raw if isinstance(raw, list) else []
+                        yield _sse("sources", {"sources": sources})
+                    elif event.kind == "delta":
+                        delta = str(event.data.get("delta") or "")
+                        if delta:
+                            parts.append(delta)
+                            yield _sse("delta", {"delta": delta})
+            except providers.ProviderError as exc:
+                store.delete_message(user_message.id)
+                yield _sse("error", {"detail": str(exc)})
+                return
+            except GeneratorExit:
+                if not completed:
+                    store.delete_message(user_message.id)
+                raise
+
+            content = "".join(parts)
+            if not content:
+                store.delete_message(user_message.id)
+                yield _sse(
+                    "error", {"detail": "The AI provider returned an empty response."}
+                )
+                return
+
+            assistant_message = store.add_message(
+                conversation.id,
+                "assistant",
+                content,
+                provider=provider,
+                model=model,
+                sources=sources or None,
             )
             completed = True
             yield _sse(

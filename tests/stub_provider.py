@@ -20,6 +20,7 @@ class StubProvider:
         self.fail_tools = False
         self.fail_search = False
         self.fail_academic = False
+        self.fail_plan = False
         self.search_requests = 0
         self.academic_requests = 0
         outer = self
@@ -80,6 +81,33 @@ class StubProvider:
                     for tool in body.get("tools", [])
                     if isinstance(tool, dict)
                 }
+                system = next(
+                    (
+                        str(item.get("content") or "")
+                        for item in messages
+                        if item.get("role") == "system"
+                    ),
+                    "",
+                )
+                system_lower = system.lower()
+                if outer.fail_plan and "plan web research" in system_lower:
+                    self._json(500, {"error": {"message": "stub planning failure"}})
+                    return
+                if "plan web research" in system_lower:
+                    content = json.dumps(["Orion protocol", "Orion quorum reads"])
+                    if body.get("stream"):
+                        self._stream(content, body.get("model", "stub"))
+                    else:
+                        self._completion(content, body.get("model", "stub"))
+                    return
+                if "writing a research brief" in system_lower:
+                    content = "Research brief: Orion uses quorum reads [1]."
+                    if body.get("stream"):
+                        self._stream(content, body.get("model", "stub"), echo=False)
+                    else:
+                        self._completion(content, body.get("model", "stub"))
+                    return
+
                 tool_call: tuple[str, str] | None = None
                 message = last_user.lower()
                 if not tool_messages and "search the web" in message:
@@ -308,14 +336,18 @@ class StubProvider:
                     },
                 )
 
-            def _stream(self, content: str, model: str) -> None:
+            def _stream(self, content: str, model: str, echo: bool = True) -> None:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "close")
                 self.end_headers()
 
-                pieces = ["Echo", ": ", content.removeprefix("Echo: ")]
+                pieces = (
+                    ["Echo", ": ", content.removeprefix("Echo: ")]
+                    if echo
+                    else [content]
+                )
                 for piece in pieces:
                     chunk = {
                         "id": "chatcmpl-stub",

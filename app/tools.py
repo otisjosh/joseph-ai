@@ -127,14 +127,7 @@ def available_tool_names(settings: Settings) -> list[str]:
     if not settings.joseph_tools_enabled:
         return []
     names = list(BASE_TOOL_NAMES)
-    web_ready = (
-        settings.joseph_search_provider == "tavily"
-        and bool(settings.joseph_search_api_key)
-    ) or (
-        settings.joseph_search_provider == "searxng"
-        and bool(settings.joseph_search_base_url)
-    )
-    if web_ready:
+    if search.web_search_ready(settings):
         names.append("web_search")
     if settings.joseph_academic_search_enabled:
         names.append("search_academic")

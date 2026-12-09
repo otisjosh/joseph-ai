@@ -23,6 +23,8 @@ machine.
   in the browser.
 - Optional web search through Tavily or SearXNG, and academic paper search
   through Semantic Scholar, with cited URLs.
+- Deep research mode: plans search queries, gathers web, academic, and local
+  sources, shows every step, and writes a cited brief.
 
 ## Behavior and capabilities
 
@@ -30,9 +32,9 @@ JOSEPH runs with a detailed system prompt covering identity, reasoning, research
 honesty, safety, memory, and agent conduct. The prompt also carries a
 ground-truth capability list, so the model does not claim tools it does not
 have. Today that means chat, conversation memory, the private knowledge base,
-read-only tools, optional web and academic search, and browser voice. There is
-no media analysis, code execution, custom voice model, or external action
-capability.
+read-only tools, optional web and academic search, deep research, and browser
+voice. There is no media analysis, code execution, custom voice model, or
+external action capability.
 
 ## Requirements
 
@@ -195,6 +197,16 @@ treated as untrusted data, and the prompt tells the model to ignore instructions
 inside them. Queries are sent to the configured provider, so do not search for
 secrets. Tool results are capped at 6,000 characters.
 
+### Deep research
+
+Turn on **Research** in the composer and send a question. JOSEPH asks the model
+for up to `JOSEPH_RESEARCH_MAX_QUERIES` search angles, runs web and academic
+search and private-document retrieval, removes duplicates, and streams a cited
+brief. Each step appears above the answer, and the sources are saved with the
+message. Research is read-only and bounded by `JOSEPH_RESEARCH_MAX_SOURCES` and
+`JOSEPH_RESEARCH_MAX_CONTEXT_CHARS`. It needs at least one of web search,
+academic search, or the knowledge base.
+
 ## 7. Test
 
 ```bash
@@ -203,7 +215,7 @@ pytest
 ruff check app tests
 ```
 
-The 64 default tests run against a local OpenAI-compatible stub server that
+The 72 default tests run against a local OpenAI-compatible stub server that
 implements chat completions, embeddings, and search, so they exercise the real
 HTTP client paths without calling Ollama, OpenAI, or a search provider. PDF
 extraction is tested with a generated PDF fixture. OCR tests run when the
@@ -230,6 +242,7 @@ server's configured provider unless a request names one explicitly.
 | `DELETE` | `/api/conversations` | Delete every conversation |
 | `POST` | `/api/conversations/{id}/messages` | Send a message, return the full reply |
 | `POST` | `/api/conversations/{id}/messages/stream` | Send a message, stream the reply |
+| `POST` | `/api/conversations/{id}/research` | Plan searches, gather sources, and stream a cited brief |
 | `GET` | `/api/documents` | List knowledge documents |
 | `POST` | `/api/documents` | Add a text document as JSON (`name`, `text`, `provider`) |
 | `POST` | `/api/documents/upload` | Add a PDF or text file as multipart form data (`file`, `provider`) |
@@ -242,6 +255,7 @@ Streaming responses use `text/event-stream` with these events:
 ```
 event: meta     data: {"conversation_id": "...", "provider": "local"}
 event: sources  data: {"sources": [{"name": "orion-notes.md", "score": 0.62}], "warning": null}
+event: step     data: {"step": "search", "label": "Searching the web", "detail": "Orion protocol"}
 event: delta    data: {"delta": "partial text"}
 event: done     data: {"message_id": 12, "provider": "local", "model": "..."}
 event: error    data: {"detail": "safe message"}
@@ -256,6 +270,10 @@ CONVERSATION=$(curl -s -X POST http://127.0.0.1:8000/api/conversations \
 curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/messages/stream" \
   -H "Content-Type: application/json" \
   -d '{"message":"What does my Orion note say about quorums?"}'
+
+curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/research" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Compare quorum reads with leader election"}'
 ```
 
 ## Memory and retrieval
@@ -318,6 +336,10 @@ dedicated vector index.
 | `JOSEPH_SEARCH_TIMEOUT_SECONDS` | `10` | Search request timeout |
 | `JOSEPH_ACADEMIC_SEARCH_ENABLED` | `false` | Offer Semantic Scholar search |
 | `JOSEPH_ACADEMIC_BASE_URL` | semanticscholar.org | Academic API base URL |
+| `JOSEPH_RESEARCH_ENABLED` | `true` | Offer the deep research workflow |
+| `JOSEPH_RESEARCH_MAX_QUERIES` | `3` | Search angles planned per brief |
+| `JOSEPH_RESEARCH_MAX_SOURCES` | `12` | Sources kept for the brief |
+| `JOSEPH_RESEARCH_MAX_CONTEXT_CHARS` | `12000` | Source context sent to the model |
 | `JOSEPH_RATE_LIMIT_PER_MINUTE` | `60` | Per-IP API budget; `0` disables it |
 | `JOSEPH_MAX_CONCURRENT_REQUESTS` | `16` | In-flight API requests before fast `503` |
 | `JOSEPH_MAX_REQUEST_BYTES` | `3145728` | Maximum request body size (above the 2 MB upload cap) |
@@ -346,14 +368,21 @@ mitigation, not a guarantee. Review documents before adding them, and keep the
 server bound to `127.0.0.1` until authentication and authorization exist. Never
 put the OpenAI key in browser code, and never commit a populated `.env` file.
 
+Deep research sends its planned queries to the configured search providers, so
+do not research secrets. Web and paper results are untrusted too: the brief
+prompt labels them as data and asks the model to ignore instructions inside
+them, but review cited material before acting on it. Research has no write
+access; it cannot send messages, change files, or act on external systems.
+
 ## Roadmap
 
 - **Intelligent memory** — SQLite or PostgreSQL conversation memory, retention,
   document retrieval with saved citations, PDF text extraction, and OCR for
   scanned PDFs: done. A dedicated vector index: next.
 - **Advanced intelligence** — a bounded read-only tool loop with a clock,
-  calculator, knowledge search, web search, and academic search: done. Code
-  execution and agent workflows: next.
+  calculator, knowledge search, web search, and academic search, plus a deep
+  research workflow that plans queries, gathers sources, and writes a cited
+  brief: done. External write actions and code execution: next.
 - **Knowledge** — local PDF/text retrieval with citations, Tavily or SearXNG
   web search, Semantic Scholar paper search, and SQLite or PostgreSQL storage:
   done. A dedicated vector index for very large collections: next.

@@ -101,7 +101,7 @@
             <button type="button">Explain a hard idea simply</button>
             <button type="button">Draft a plan for my week</button>
             <button type="button">Review this piece of code</button>
-            <button type="button">Research a question with me</button>
+            <button type="button" data-research="true">Research a question with me</button>
           </div>
         </div>
         <div class="messages" id="messages" role="log" aria-live="polite"></div>
@@ -111,6 +111,10 @@
         <div class="composer-inner">
           <textarea id="input" rows="1" maxlength="12000" placeholder="Ask JOSEPH anything…" aria-label="Message"></textarea>
           <div class="composer-tools">
+            <button class="research-toggle" id="research-toggle" type="button" aria-pressed="false" title="Plan searches and write a cited research brief">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2.2 5-4.8 2 2.2-5 4.8-2z"/></svg>
+              <span>Research</span>
+            </button>
             <button class="voice-button" id="mic" type="button" aria-label="Start voice input" aria-pressed="false" title="Voice input">
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
             </button>
