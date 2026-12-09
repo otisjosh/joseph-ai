@@ -16,6 +16,15 @@ memory, and a private document knowledge base that stays on your machine.
 - Request size limits, per-IP rate limiting, bounded concurrency, and request IDs.
 - Health and metadata endpoints, plus the original stateless `/api/chat` route.
 
+## Behavior and capabilities
+
+JOSEPH runs with a detailed system prompt covering identity, reasoning, research
+honesty, safety, memory, and agent conduct. The prompt also carries a
+ground-truth capability list, so the model does not claim tools it does not
+have. Today that means chat, conversation memory, and the private knowledge
+base; there is no live web search, media analysis, code execution, voice, or
+external action capability.
+
 ## Requirements
 
 - Python 3.11+
@@ -99,7 +108,7 @@ pytest
 ruff check app tests
 ```
 
-The 39 tests run against a local OpenAI-compatible stub server that implements
+The 40 tests run against a local OpenAI-compatible stub server that implements
 both chat completions and embeddings, so they exercise the real HTTP client
 paths without calling Ollama or OpenAI. PDF extraction is tested with a
 generated PDF fixture.

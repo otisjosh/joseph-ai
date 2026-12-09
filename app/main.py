@@ -93,7 +93,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.4.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.5.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store

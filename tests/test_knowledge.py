@@ -187,7 +187,7 @@ def test_unrelated_question_skips_knowledge(
     assert response.status_code == 200
     assert response.json()["sources"] == []
     system = stub.requests[-1]["messages"][0]["content"]
-    assert "private knowledge base" not in system
+    assert "The excerpts below come from" not in system
 
 
 def test_stream_emits_sources_event(client: TestClient) -> None:
