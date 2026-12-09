@@ -739,9 +739,10 @@ function addMessageFooter(article, content, model, sources = [], warning = null)
   article.append(foot);
 
   const links = sources
-    .map((source) => ({
+    .map((source, index) => ({
       label: sourceLabel(source),
       href: safeHttpUrl(source.url),
+      index,
     }))
     .filter((link) => link.href);
   if (links.length > 0) {
@@ -752,7 +753,7 @@ function addMessageFooter(article, content, model, sources = [], warning = null)
       anchor.href = link.href;
       anchor.target = "_blank";
       anchor.rel = "noopener noreferrer";
-      anchor.textContent = link.label;
+      anchor.textContent = `${link.index + 1}. ${link.label}`;
       list.append(anchor);
     }
     article.append(list);
