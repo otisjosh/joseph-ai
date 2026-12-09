@@ -9,10 +9,12 @@ machine.
 - Chat against a local Ollama model or the OpenAI API, chosen per request.
 - A responsive web interface at `/` with an archive of saved conversations.
 - Streaming responses over server-sent events.
-- SQLite-backed conversation history with a configurable retention window.
+- Conversation history in SQLite or PostgreSQL, with a configurable retention
+  window.
 - A private knowledge base: add notes, transcripts, PDFs, and reference files,
   then get answers grounded in them with cited sources that persist with the
   conversation.
+- OCR for scanned PDFs, so image-only documents can join the knowledge base.
 - User controls to delete one conversation, every conversation, or a document.
 - Request size limits, per-IP rate limiting, bounded concurrency, and request IDs.
 - Health and metadata endpoints, plus the original stateless `/api/chat` route.
@@ -37,6 +39,9 @@ capability.
 - Python 3.11+
 - [Ollama](https://ollama.com/) for local inference and embeddings
 - An OpenAI API key only if you want cloud mode
+- PostgreSQL 14+ only if you set `JOSEPH_DATABASE_URL`
+- [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) for scanned PDFs
+  (`tesseract-ocr` on Debian/Ubuntu); text PDFs work without it
 
 ## 1. Configure
 
@@ -77,9 +82,27 @@ Open <http://127.0.0.1:8000/> for the chat interface, or
 The first run creates `data/joseph.db`. Conversations and document chunks live
 there; add `data/` to your backups if you want to keep them.
 
+### PostgreSQL
+
+SQLite is the default. To use PostgreSQL, set the connection string:
+
+```bash
+JOSEPH_DATABASE_URL=postgresql://user:password@127.0.0.1:5432/joseph
+```
+
+Conversations and document chunks share this database, and the tables are
+created on first start. Leave `JOSEPH_DATABASE_URL` empty to keep using
+`JOSEPH_DATABASE_PATH`. The `psycopg` driver in `requirements.txt` bundles
+`libpq`, so no system package is needed.
+
 ## 3. Add knowledge
 
 Use **Knowledge → Add document** in the sidebar, or call the API directly:
+
+Scanned PDFs are rendered and read with Tesseract when they have no text layer.
+OCR runs locally, stops after `JOSEPH_OCR_MAX_PAGES` pages, and uses
+`JOSEPH_OCR_LANGUAGE` (default `eng`). If Tesseract is not installed, the upload
+returns a clear error instead of storing an empty document.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/api/documents \
@@ -180,10 +203,16 @@ pytest
 ruff check app tests
 ```
 
-The 60 tests run against a local OpenAI-compatible stub server that implements
-chat completions, embeddings, and search, so they exercise the real HTTP client
-paths without calling Ollama, OpenAI, or a search provider. PDF extraction is
-tested with a generated PDF fixture.
+The 64 default tests run against a local OpenAI-compatible stub server that
+implements chat completions, embeddings, and search, so they exercise the real
+HTTP client paths without calling Ollama, OpenAI, or a search provider. PDF
+extraction is tested with a generated PDF fixture. OCR tests run when the
+`tesseract` binary is installed, and three PostgreSQL integration tests run when
+`JOSEPH_TEST_DATABASE_URL` points at a disposable database:
+
+```bash
+JOSEPH_TEST_DATABASE_URL=postgresql://user:password@127.0.0.1:5432/joseph_test pytest
+```
 
 ## API
 
@@ -231,8 +260,8 @@ curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/messag
 
 ## Memory and retrieval
 
-- Each conversation stores its messages in SQLite and sends the most recent
-  `JOSEPH_HISTORY_LIMIT` messages back to the model on the next turn.
+- Each conversation stores its messages in SQLite or PostgreSQL and sends the
+  most recent `JOSEPH_HISTORY_LIMIT` messages back to the model on the next turn.
 - A conversation's title is derived from its first user message.
 - Expired conversations are deleted at startup and once an hour. A conversation
   expires when it has been inactive for `JOSEPH_RETENTION_DAYS`; set the value to
@@ -247,8 +276,10 @@ curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/messag
   does not create duplicates. If only knowledge search fails, the chat continues
   with a warning instead of blocking the reply.
 
-SQLite keeps the starter easy to run and back up. PostgreSQL and larger-scale
-retrieval are the next step for multi-user or bigger collections.
+SQLite keeps the starter easy to run and back up. Set `JOSEPH_DATABASE_URL`
+when you need PostgreSQL for multiple users or larger collections. Vector
+search still runs in Python, so very large collections will eventually need a
+dedicated vector index.
 
 ## Configuration
 
@@ -274,6 +305,12 @@ retrieval are the next step for multi-user or bigger collections.
 | `JOSEPH_TOOLS_ENABLED` | `true` | Enable the read-only tool loop |
 | `JOSEPH_MAX_TOOL_ROUNDS` | `3` | Maximum tool rounds before a final answer |
 | `JOSEPH_MAX_DOCUMENT_CHUNKS` | `400` | Maximum chunks per document |
+| `JOSEPH_OCR_ENABLED` | `true` | OCR scanned PDFs that have no text layer |
+| `JOSEPH_OCR_MIN_CHARS` | `40` | Text-layer size below which OCR is attempted |
+| `JOSEPH_OCR_MAX_PAGES` | `10` | Pages OCR reads per PDF |
+| `JOSEPH_OCR_DPI` | `200` | Render resolution for OCR |
+| `JOSEPH_OCR_LANGUAGE` | `eng` | Tesseract language code |
+| `JOSEPH_DATABASE_URL` | empty | PostgreSQL URL; empty uses SQLite |
 | `JOSEPH_SEARCH_PROVIDER` | `none` | `none`, `tavily`, or `searxng` |
 | `JOSEPH_SEARCH_API_KEY` | empty | Tavily API key |
 | `JOSEPH_SEARCH_BASE_URL` | empty | SearXNG base URL, or an override for tests |
@@ -295,6 +332,9 @@ budgets.
 This is still a development starter. Before exposing it to a network:
 
 - Add user authentication and per-user data isolation.
+- OCR and embedding are CPU-bound. The upload caps and OCR page limit bound one
+  request, but a shared deployment still needs request timeouts and worker
+  isolation.
 - Terminate HTTPS in front of the app and restrict CORS to your real origins.
 - Move rate limiting to a shared store if you run more than one process.
 - Add audit logging, encrypted backups, and a documented recovery plan.
@@ -308,15 +348,15 @@ put the OpenAI key in browser code, and never commit a populated `.env` file.
 
 ## Roadmap
 
-- **Intelligent memory** — SQLite conversation memory, retention, document
-  retrieval with saved citations, and PDF text extraction: done. OCR for
-  scanned documents, PostgreSQL, and larger collections: next.
+- **Intelligent memory** — SQLite or PostgreSQL conversation memory, retention,
+  document retrieval with saved citations, PDF text extraction, and OCR for
+  scanned PDFs: done. A dedicated vector index: next.
 - **Advanced intelligence** — a bounded read-only tool loop with a clock,
   calculator, knowledge search, web search, and academic search: done. Code
   execution and agent workflows: next.
 - **Knowledge** — local PDF/text retrieval with citations, Tavily or SearXNG
-  web search, and Semantic Scholar paper search: done. PostgreSQL and larger
-  collections: next.
+  web search, Semantic Scholar paper search, and SQLite or PostgreSQL storage:
+  done. A dedicated vector index for very large collections: next.
 - **Personal voice** — browser speech input/output with saved voice and rate
   settings: done. A dedicated voice model, wake word, and hands-free mode: next.
 - **Desktop and mobile** — the web interface is responsive; native apps,

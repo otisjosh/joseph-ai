@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from app.db import Database
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -32,6 +31,10 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages (conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations (updated_at);
 """
+
+_POSTGRES_SCHEMA = _SCHEMA.replace(
+    "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY"
+)
 
 _DEFAULT_TITLE = "New conversation"
 _TITLE_LIMIT = 64
@@ -74,46 +77,47 @@ class ConversationSummary:
 
 
 class ConversationStore:
-    """SQLite-backed conversation history with bounded retention.
+    """Conversation history with bounded retention on SQLite or PostgreSQL.
 
     Each operation uses its own connection so the store is safe to call from the
     thread pool that FastAPI uses for synchronous endpoints.
     """
 
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
+    def __init__(self, target: Database | str | Path) -> None:
+        if isinstance(target, Database):
+            self.db = target
+        elif isinstance(target, str) and target.startswith(
+            ("postgresql://", "postgres://")
+        ):
+            self.db = Database(url=target)
+        else:
+            self.db = Database(sqlite_path=target)
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path, timeout=10)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        try:
-            yield connection
-            connection.commit()
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
+    @property
+    def path(self) -> Path | None:
+        return self.db.sqlite_path
 
     def initialize(self) -> None:
-        with self._connect() as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript(_SCHEMA)
-            columns = {
-                row["name"]
-                for row in connection.execute("PRAGMA table_info(messages)").fetchall()
-            }
-            if "sources" not in columns:
-                connection.execute("ALTER TABLE messages ADD COLUMN sources TEXT")
+        schema = _POSTGRES_SCHEMA if self.db.is_postgres else _SCHEMA
+        with self.db.connect() as connection:
+            if not self.db.is_postgres:
+                connection.execute("PRAGMA journal_mode = WAL")
+            connection.executescript(schema)
+            if not self.db.is_postgres:
+                columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(messages)"
+                    ).fetchall()
+                }
+                if "sources" not in columns:
+                    connection.execute("ALTER TABLE messages ADD COLUMN sources TEXT")
 
     def create(self, title: str | None = None, provider: str = "local") -> Conversation:
         conversation_id = uuid.uuid4().hex
         now = utc_now()
         clean_title = (title or "").strip()[:_TITLE_LIMIT] or _DEFAULT_TITLE
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             connection.execute(
                 "INSERT INTO conversations (id, title, provider, created_at, updated_at)"
                 " VALUES (?, ?, ?, ?, ?)",
@@ -129,7 +133,7 @@ class ConversationStore:
         )
 
     def list(self, limit: int = 50) -> list[ConversationSummary]:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             rows = connection.execute(
                 """
                 SELECT c.id, c.title, c.provider, c.created_at, c.updated_at,
@@ -138,7 +142,7 @@ class ConversationStore:
                 FROM conversations c
                 LEFT JOIN messages m ON m.conversation_id = c.id
                 GROUP BY c.id
-                ORDER BY c.updated_at DESC, c.rowid DESC
+                ORDER BY c.updated_at DESC, c.created_at DESC
                 LIMIT ?
                 """,
                 (limit,),
@@ -157,7 +161,7 @@ class ConversationStore:
         ]
 
     def get(self, conversation_id: str) -> Conversation | None:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             row = connection.execute(
                 "SELECT id, title, provider, created_at, updated_at FROM conversations WHERE id = ?",
                 (conversation_id,),
@@ -190,7 +194,7 @@ class ConversationStore:
         )
 
     def history(self, conversation_id: str, limit: int) -> list[Message]:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             rows = connection.execute(
                 """
                 SELECT * FROM (
@@ -199,7 +203,7 @@ class ConversationStore:
                     WHERE conversation_id = ?
                     ORDER BY id DESC
                     LIMIT ?
-                ) ORDER BY id ASC
+                ) AS recent ORDER BY id ASC
                 """,
                 (conversation_id, limit),
             ).fetchall()
@@ -225,13 +229,13 @@ class ConversationStore:
         sources: list[dict[str, object]] | None = None,
     ) -> Message | None:
         now = utc_now()
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             exists = connection.execute(
                 "SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)
             ).fetchone()
             if exists is None:
                 return None
-            cursor = connection.execute(
+            message_id = connection.insert_id(
                 "INSERT INTO messages"
                 " (conversation_id, role, content, provider, model, sources, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -245,7 +249,6 @@ class ConversationStore:
                     now,
                 ),
             )
-            message_id = cursor.lastrowid
             connection.execute(
                 "UPDATE conversations SET updated_at = ? WHERE id = ?",
                 (now, conversation_id),
@@ -273,21 +276,21 @@ class ConversationStore:
         )
 
     def delete_message(self, message_id: int) -> bool:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             cursor = connection.execute(
                 "DELETE FROM messages WHERE id = ?", (message_id,)
             )
         return cursor.rowcount > 0
 
     def delete(self, conversation_id: str) -> bool:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             cursor = connection.execute(
                 "DELETE FROM conversations WHERE id = ?", (conversation_id,)
             )
         return cursor.rowcount > 0
 
     def clear(self) -> int:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             cursor = connection.execute("DELETE FROM conversations")
         return cursor.rowcount
 
@@ -297,7 +300,7 @@ class ConversationStore:
         cutoff = (datetime.now(UTC) - timedelta(days=retention_days)).isoformat(
             timespec="seconds"
         )
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             cursor = connection.execute(
                 "DELETE FROM conversations WHERE updated_at < ?", (cutoff,)
             )

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from app import agent, providers
 from app.config import Settings
 from app.config import settings as default_settings
+from app.db import Database
 from app.instructions import system_prompt
 from app.knowledge import (
     Document,
@@ -76,10 +77,14 @@ class StatelessChatResponse(BaseModel):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     app_settings = settings or default_settings
-    store = ConversationStore(app_settings.joseph_database_path)
+    database = Database(
+        url=app_settings.joseph_database_url,
+        sqlite_path=app_settings.joseph_database_path,
+    )
+    store = ConversationStore(database)
     store.initialize()
     store.purge_expired(app_settings.joseph_retention_days)
-    knowledge = KnowledgeStore(app_settings.joseph_database_path)
+    knowledge = KnowledgeStore(database)
     knowledge.initialize()
 
     @asynccontextmanager
@@ -96,7 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.8.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.10.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store
@@ -132,6 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def meta() -> dict[str, object]:
         return {
             "app_name": app_settings.app_name,
+            "storage": "postgresql" if database.is_postgres else "sqlite",
             "default_provider": app_settings.joseph_default_provider,
             "cloud_configured": bool(app_settings.openai_api_key),
             "retention_days": app_settings.joseph_retention_days,
@@ -258,7 +264,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         name = Path(file.filename or "document.txt").name
         try:
-            text = extract_text(name, data)
+            text = extract_text(name, data, app_settings)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         size = len(text.encode("utf-8"))

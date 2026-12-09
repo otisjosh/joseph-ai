@@ -2,19 +2,19 @@ from __future__ import annotations
 
 import math
 import re
-import sqlite3
 from array import array
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 from pypdf import PdfReader
 
 from app import providers
 from app.config import Settings
+from app.db import Database
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks (document_id);
 CREATE INDEX IF NOT EXISTS idx_documents_provider ON documents (provider, model);
 """
+
+_POSTGRES_SCHEMA = _SCHEMA.replace(
+    "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY"
+).replace("embedding   BLOB NOT NULL", "embedding   BYTEA NOT NULL")
 
 _EMBED_BATCH = 32
 
@@ -72,21 +76,72 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
-def extract_text(name: str, data: bytes) -> str:
-    """Decode a text upload or extract the text layer of a PDF."""
+def extract_text(name: str, data: bytes, settings: Settings | None = None) -> str:
+    """Decode a text upload or extract text from a PDF, using OCR if needed."""
     if name.lower().endswith(".pdf"):
         try:
             reader = PdfReader(BytesIO(data))
             text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
         except Exception as exc:
             raise ValueError("The PDF could not be read.") from exc
+
+        if (
+            settings is not None
+            and settings.joseph_ocr_enabled
+            and len(text.strip()) < settings.joseph_ocr_min_chars
+        ):
+            try:
+                ocr_text = _ocr_pdf(data, settings)
+            except ValueError as exc:
+                if not text.strip():
+                    raise ValueError(
+                        f"The PDF has no extractable text. OCR could not run: {exc}"
+                    ) from exc
+            else:
+                if len(ocr_text.strip()) > len(text.strip()):
+                    text = ocr_text
+
         if not text.strip():
+            if settings is not None and settings.joseph_ocr_enabled:
+                raise ValueError("The PDF has no extractable text, even after OCR.")
             raise ValueError(
-                "The PDF has no extractable text. Scanned PDFs need OCR,"
-                " which is not supported yet."
+                "The PDF has no extractable text. Enable OCR with"
+                " JOSEPH_OCR_ENABLED=true and install tesseract-ocr."
             )
         return text
     return data.decode("utf-8", errors="replace")
+
+
+def _ocr_pdf(data: bytes, settings: Settings) -> str:
+    """Render PDF pages and read them with Tesseract."""
+    try:
+        import pymupdf
+        import pytesseract
+        from PIL import Image
+    except ImportError as exc:
+        raise ValueError(
+            "OCR support is not installed. Install pymupdf and pytesseract."
+        ) from exc
+
+    try:
+        document = pymupdf.open(stream=data, filetype="pdf")
+    except Exception as exc:
+        raise ValueError(f"The PDF could not be rendered for OCR: {exc}") from exc
+    try:
+        pages = min(document.page_count, settings.joseph_ocr_max_pages)
+        texts: list[str] = []
+        for index in range(pages):
+            page = document.load_page(index)
+            pixmap = page.get_pixmap(dpi=settings.joseph_ocr_dpi)
+            image = Image.open(BytesIO(pixmap.tobytes("png")))
+            texts.append(
+                pytesseract.image_to_string(image, lang=settings.joseph_ocr_language)
+            )
+    except Exception as exc:
+        raise ValueError(f"Tesseract failed: {exc}") from exc
+    finally:
+        document.close()
+    return "\n\n".join(texts)
 
 
 def chunk_text(text: str, max_chars: int = 1200, overlap: int = 200) -> list[str]:
@@ -131,34 +186,28 @@ def _split_long(paragraph: str, max_chars: int, overlap: int) -> list[str]:
 
 
 class KnowledgeStore:
-    """SQLite-backed document chunks with cosine similarity search.
+    """Document chunks with cosine similarity search on SQLite or PostgreSQL.
 
     Vectors are stored as float32 blobs and scored in Python. That is fast
     enough for a personal knowledge base and avoids a native extension.
     """
 
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
-
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path, timeout=10)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        try:
-            yield connection
-            connection.commit()
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
+    def __init__(self, target: Database | str | Path) -> None:
+        if isinstance(target, Database):
+            self.db = target
+        elif isinstance(target, str) and target.startswith(
+            ("postgresql://", "postgres://")
+        ):
+            self.db = Database(url=target)
+        else:
+            self.db = Database(sqlite_path=target)
 
     def initialize(self) -> None:
-        with self._connect() as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript(_SCHEMA)
+        schema = _POSTGRES_SCHEMA if self.db.is_postgres else _SCHEMA
+        with self.db.connect() as connection:
+            if not self.db.is_postgres:
+                connection.execute("PRAGMA journal_mode = WAL")
+            connection.executescript(schema)
 
     def add(
         self,
@@ -172,13 +221,12 @@ class KnowledgeStore:
         if len(chunks) != len(embeddings):
             raise ValueError("Every chunk needs an embedding.")
         created_at = utc_now()
-        with self._connect() as connection:
-            cursor = connection.execute(
+        with self.db.connect() as connection:
+            document_id = connection.insert_id(
                 "INSERT INTO documents (name, provider, model, size, chunk_count, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
                 (name, provider, model, size, len(chunks), created_at),
             )
-            document_id = int(cursor.lastrowid)
             connection.executemany(
                 "INSERT INTO chunks (document_id, position, content, embedding)"
                 " VALUES (?, ?, ?, ?)",
@@ -198,7 +246,7 @@ class KnowledgeStore:
         )
 
     def list(self) -> list[Document]:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             rows = connection.execute(
                 "SELECT id, name, provider, model, size, chunk_count, created_at"
                 " FROM documents ORDER BY id DESC"
@@ -206,7 +254,7 @@ class KnowledgeStore:
         return [_document(row) for row in rows]
 
     def count(self, provider: str, model: str) -> int:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             row = connection.execute(
                 "SELECT COUNT(*) AS total FROM chunks"
                 " JOIN documents ON documents.id = chunks.document_id"
@@ -216,14 +264,14 @@ class KnowledgeStore:
         return int(row["total"])
 
     def delete(self, document_id: int) -> bool:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             cursor = connection.execute(
                 "DELETE FROM documents WHERE id = ?", (document_id,)
             )
         return cursor.rowcount > 0
 
     def clear(self) -> int:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             cursor = connection.execute("DELETE FROM documents")
         return cursor.rowcount
 
@@ -235,7 +283,7 @@ class KnowledgeStore:
         limit: int,
         min_score: float,
     ) -> list[RetrievedChunk]:
-        with self._connect() as connection:
+        with self.db.connect() as connection:
             rows = connection.execute(
                 "SELECT documents.id AS document_id, documents.name,"
                 " chunks.content, chunks.embedding"
@@ -352,9 +400,9 @@ def _encode(vector: Sequence[float]) -> bytes:
     return array("f", vector).tobytes()
 
 
-def _decode(blob: bytes) -> list[float]:
+def _decode(blob: bytes | memoryview) -> list[float]:
     values = array("f")
-    values.frombytes(blob)
+    values.frombytes(bytes(blob))
     return values.tolist()
 
 
@@ -369,7 +417,7 @@ def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
     return dot / (left_norm * right_norm)
 
 
-def _document(row: sqlite3.Row) -> Document:
+def _document(row: Any) -> Document:
     return Document(
         id=row["id"],
         name=row["name"],

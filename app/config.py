@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     # Conversation storage and retention. Retention 0 keeps conversations until
     # they are deleted explicitly.
     joseph_database_path: Path = Path("data/joseph.db")
+    joseph_database_url: str = ""
     joseph_retention_days: int = Field(default=30, ge=0, le=3650)
     joseph_history_limit: int = Field(default=20, ge=1, le=100)
 
@@ -31,6 +32,14 @@ class Settings(BaseSettings):
     joseph_max_document_bytes: int = Field(default=262144, ge=1024, le=5242880)
     joseph_max_upload_bytes: int = Field(default=2097152, ge=1024, le=26214400)
     joseph_max_document_chunks: int = Field(default=400, ge=1, le=5000)
+
+    # Scanned PDFs fall back to OCR when the text layer is empty. OCR runs
+    # locally and is capped so one upload cannot occupy the server indefinitely.
+    joseph_ocr_enabled: bool = True
+    joseph_ocr_min_chars: int = Field(default=40, ge=0, le=10000)
+    joseph_ocr_max_pages: int = Field(default=10, ge=1, le=100)
+    joseph_ocr_dpi: int = Field(default=200, ge=100, le=400)
+    joseph_ocr_language: str = Field(default="eng", pattern=r"^[a-z]{3}(\+[a-z]{3})*$")
 
     # Tool calling. Tools are read-only and run inside the server process.
     joseph_tools_enabled: bool = True
