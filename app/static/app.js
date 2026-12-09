@@ -9,7 +9,16 @@ const state = {
   documentMaxBytes: 262144,
   uploadMaxBytes: 2097152,
   controller: null,
+  voice: {
+    enabled: false,
+    voiceURI: "",
+    rate: 1,
+    listening: false,
+    speaking: false,
+  },
 };
+
+let recognition = null;
 
 const el = {
   rail: document.getElementById("rail"),
@@ -38,12 +47,22 @@ const el = {
   send: document.getElementById("send"),
   charCount: document.getElementById("char-count"),
   providerButtons: Array.from(document.querySelectorAll("[data-provider]")),
+  mic: document.getElementById("mic"),
+  speakToggle: document.getElementById("speak-toggle"),
+  voiceEnabled: document.getElementById("voice-enabled"),
+  voiceSelect: document.getElementById("voice-select"),
+  voiceRate: document.getElementById("voice-rate"),
+  voiceRateValue: document.getElementById("voice-rate-value"),
+  voiceTest: document.getElementById("voice-test"),
+  voiceNote: document.getElementById("voice-note"),
+  voiceStatus: document.getElementById("voice-status"),
 };
 
 init();
 
 async function init() {
   bindEvents();
+  setupVoice();
   try {
     state.meta = await api("/api/meta");
   } catch {
@@ -406,6 +425,7 @@ function setBusy(busy) {
 }
 
 function abortStream() {
+  stopSpeaking();
   if (state.controller) state.controller.abort();
 }
 
@@ -413,6 +433,7 @@ async function send(rawText) {
   const text = rawText.trim();
   if (!text || state.busy) return;
 
+  stopSpeaking();
   let conversationId = state.currentId;
   let userElement = null;
   let assistantElement = null;
@@ -468,6 +489,7 @@ async function send(rawText) {
     if (!content) throw new Error("The AI provider returned an empty response.");
 
     addMessageFooter(assistantElement, content, doneInfo?.model, sources, warning);
+    speak(content);
     await loadConversations();
     el.statusDot.className = "status-dot ok";
     el.statusText.textContent = `${state.provider === "local" ? "Local inference" : "Cloud inference"} ready`;
@@ -807,4 +829,255 @@ function renderProse(text) {
   flushParagraph();
   closeList();
   return html;
+}
+
+function setupVoice() {
+  const saved = loadVoiceSettings();
+  state.voice.enabled = saved.enabled;
+  state.voice.rate = saved.rate;
+  state.voice.voiceURI = saved.voiceURI;
+  el.voiceEnabled.checked = saved.enabled;
+  el.voiceRate.value = String(saved.rate);
+  updateRateLabel();
+
+  const synthesis =
+    "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+  if (!synthesis) {
+    state.voice.enabled = false;
+    el.voiceEnabled.checked = false;
+    el.voiceEnabled.disabled = true;
+    el.voiceSelect.disabled = true;
+    el.voiceRate.disabled = true;
+    el.voiceTest.disabled = true;
+    el.speakToggle.disabled = true;
+    el.voiceNote.textContent = "Spoken replies are not supported in this browser.";
+  } else {
+    loadVoices();
+    if (typeof window.speechSynthesis.addEventListener === "function") {
+      window.speechSynthesis.addEventListener("voiceschanged", loadVoices);
+    }
+  }
+
+  if (!("SpeechRecognition" in window || "webkitSpeechRecognition" in window)) {
+    el.mic.disabled = true;
+    el.mic.title = "Voice input is not supported in this browser.";
+    el.mic.setAttribute("aria-label", "Voice input is not supported in this browser");
+  }
+
+  el.voiceEnabled.addEventListener("change", () =>
+    setVoiceEnabled(el.voiceEnabled.checked),
+  );
+  el.speakToggle.addEventListener("click", () =>
+    setVoiceEnabled(!state.voice.enabled),
+  );
+  el.voiceSelect.addEventListener("change", () => {
+    state.voice.voiceURI = el.voiceSelect.value;
+    saveVoiceSettings();
+  });
+  el.voiceRate.addEventListener("input", () => {
+    state.voice.rate = Number(el.voiceRate.value);
+    updateRateLabel();
+    saveVoiceSettings();
+  });
+  el.voiceTest.addEventListener("click", () =>
+    speak("Hello, I am JOSEPH. This is how I sound."),
+  );
+  el.mic.addEventListener("click", toggleListening);
+  updateVoiceUI();
+}
+
+function loadVoices() {
+  if (!("speechSynthesis" in window)) return;
+  const voices = window.speechSynthesis.getVoices();
+  el.voiceSelect.replaceChildren();
+
+  if (voices.length === 0) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "System default";
+    el.voiceSelect.append(option);
+    return;
+  }
+
+  for (const voice of voices) {
+    const option = document.createElement("option");
+    option.value = voice.voiceURI;
+    option.textContent = `${voice.name} — ${voice.lang}`;
+    el.voiceSelect.append(option);
+  }
+
+  const saved = voices.find((voice) => voice.voiceURI === state.voice.voiceURI);
+  if (saved) {
+    el.voiceSelect.value = saved.voiceURI;
+  } else {
+    state.voice.voiceURI = "";
+    el.voiceSelect.value = "";
+  }
+}
+
+function setVoiceEnabled(enabled) {
+  if (enabled && !("speechSynthesis" in window)) return;
+  state.voice.enabled = enabled;
+  el.voiceEnabled.checked = enabled;
+  if (!enabled) stopSpeaking();
+  updateVoiceUI();
+  saveVoiceSettings();
+}
+
+function updateVoiceUI() {
+  el.speakToggle.setAttribute("aria-pressed", String(state.voice.enabled));
+  el.speakToggle.classList.toggle("active", state.voice.enabled);
+  el.voiceStatus.textContent = state.voice.enabled ? "on" : "off";
+}
+
+function updateRateLabel() {
+  el.voiceRateValue.textContent = `${state.voice.rate.toFixed(2).replace(/0$/, "")}×`;
+}
+
+function toggleListening() {
+  if (state.voice.listening) {
+    recognition?.stop();
+    return;
+  }
+  if (state.busy) {
+    el.voiceNote.textContent = "Wait for the current reply to finish.";
+    return;
+  }
+  const Recognition =
+    window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Recognition) return;
+
+  stopSpeaking();
+  recognition = new Recognition();
+  recognition.lang = navigator.language || "en-US";
+  recognition.interimResults = true;
+  recognition.continuous = false;
+  recognition.maxAlternatives = 1;
+
+  const base = el.input.value.trim();
+  let finalText = "";
+  let failed = false;
+
+  recognition.onstart = () => {
+    state.voice.listening = true;
+    el.mic.classList.add("listening");
+    el.mic.setAttribute("aria-pressed", "true");
+    el.mic.setAttribute("aria-label", "Stop voice input");
+    el.voiceNote.textContent = "Listening…";
+  };
+
+  recognition.onresult = (event) => {
+    let interim = "";
+    for (let index = event.resultIndex; index < event.results.length; index += 1) {
+      const transcript = event.results[index][0].transcript;
+      if (event.results[index].isFinal) finalText += transcript;
+      else interim += transcript;
+    }
+    const combined = `${base}${base ? " " : ""}${finalText}${interim}`.trim();
+    el.input.value = combined;
+    autosize();
+    el.charCount.textContent = `${combined.length.toLocaleString()} / 12,000`;
+  };
+
+  recognition.onerror = (event) => {
+    if (event.error === "aborted") return;
+    failed = true;
+    const messages = {
+      "not-allowed": "Microphone permission was denied.",
+      "service-not-allowed": "Speech recognition is blocked by the browser.",
+      "no-speech": "No speech was detected.",
+      network: "The speech service could not be reached.",
+    };
+    el.voiceNote.textContent =
+      messages[event.error] || `Voice input failed (${event.error}).`;
+  };
+
+  recognition.onend = () => {
+    state.voice.listening = false;
+    el.mic.classList.remove("listening");
+    el.mic.setAttribute("aria-pressed", "false");
+    el.mic.setAttribute("aria-label", "Start voice input");
+    if (!failed && el.voiceNote.textContent === "Listening…") {
+      el.voiceNote.textContent = "Voice input ready.";
+    }
+    el.input.focus();
+  };
+
+  try {
+    recognition.start();
+  } catch {
+    el.voiceNote.textContent = "Voice input could not start.";
+  }
+}
+
+function speak(text) {
+  if (!state.voice.enabled || !("speechSynthesis" in window)) return;
+  const clean = speechText(text);
+  if (!clean) return;
+
+  stopSpeaking();
+  const utterance = new SpeechSynthesisUtterance(clean);
+  const voice = window.speechSynthesis
+    .getVoices()
+    .find((item) => item.voiceURI === state.voice.voiceURI);
+  if (voice) utterance.voice = voice;
+  utterance.lang = voice?.lang || navigator.language || "en-US";
+  utterance.rate = state.voice.rate;
+  utterance.onstart = () => {
+    state.voice.speaking = true;
+    el.speakToggle.classList.add("speaking");
+  };
+  utterance.onend = () => {
+    state.voice.speaking = false;
+    el.speakToggle.classList.remove("speaking");
+  };
+  utterance.onerror = () => {
+    state.voice.speaking = false;
+    el.speakToggle.classList.remove("speaking");
+  };
+  window.speechSynthesis.speak(utterance);
+}
+
+function stopSpeaking() {
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  state.voice.speaking = false;
+  el.speakToggle.classList.remove("speaking");
+}
+
+function speechText(text) {
+  return text
+    .replace(/```[\s\S]*?```/g, " Code block omitted. ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\[\d+\]/g, "")
+    .replace(/[#>*_|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 6000);
+}
+
+function loadVoiceSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("joseph.voice") || "{}");
+    const rate = Number(saved.rate);
+    return {
+      enabled: Boolean(saved.enabled),
+      rate: rate >= 0.7 && rate <= 1.5 ? rate : 1,
+      voiceURI: typeof saved.voiceURI === "string" ? saved.voiceURI : "",
+    };
+  } catch {
+    return { enabled: false, rate: 1, voiceURI: "" };
+  }
+}
+
+function saveVoiceSettings() {
+  localStorage.setItem(
+    "joseph.voice",
+    JSON.stringify({
+      enabled: state.voice.enabled,
+      rate: state.voice.rate,
+      voiceURI: state.voice.voiceURI,
+    }),
+  );
 }

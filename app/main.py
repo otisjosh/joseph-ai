@@ -96,7 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.6.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.7.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store
@@ -145,6 +145,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "names": TOOL_NAMES,
                 "max_rounds": app_settings.joseph_max_tool_rounds,
             },
+            "voice": {"input": "browser", "output": "browser"},
             "knowledge": {
                 "enabled": app_settings.joseph_knowledge_enabled,
                 "documents": len(knowledge.list()),

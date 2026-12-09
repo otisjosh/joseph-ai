@@ -1,7 +1,8 @@
 # JOSEPH AI
 
-A local-first, hybrid AI assistant with streaming chat, persistent conversation
-memory, and a private document knowledge base that stays on your machine.
+A local-first, hybrid AI assistant with streaming chat, voice, persistent
+conversation memory, and a private document knowledge base that stays on your
+machine.
 
 ## What works today
 
@@ -16,15 +17,17 @@ memory, and a private document knowledge base that stays on your machine.
 - Request size limits, per-IP rate limiting, bounded concurrency, and request IDs.
 - Health and metadata endpoints, plus the original stateless `/api/chat` route.
 - A bounded tool loop with a clock, a calculator, and explicit knowledge search.
+- Browser voice input and spoken replies, with voice and rate settings saved
+  in the browser.
 
 ## Behavior and capabilities
 
 JOSEPH runs with a detailed system prompt covering identity, reasoning, research
 honesty, safety, memory, and agent conduct. The prompt also carries a
 ground-truth capability list, so the model does not claim tools it does not
-have. Today that means chat, conversation memory, and the private knowledge
-base plus three read-only tools. There is no live web search, media analysis,
-code execution, voice, or external action capability.
+have. Today that means chat, conversation memory, the private knowledge base,
+three read-only tools, and browser voice. There is no live web search, media
+analysis, code execution, custom voice model, or external action capability.
 
 ## Requirements
 
@@ -118,7 +121,25 @@ calls, JOSEPH falls back to a plain answer. Tool activity appears in the chat as
 a small `Tool · calculate` note. Set `JOSEPH_TOOLS_ENABLED=false` to turn the
 loop off.
 
-## 5. Test
+## 5. Voice
+
+JOSEPH supports voice on top of the same chat:
+
+- **Microphone input** uses the browser's speech recognition. Click the mic,
+  speak, and the transcript appears in the composer for review before sending.
+- **Spoken replies** use the browser's speech synthesis. Turn on **Speak
+  replies** in the Voice panel or the speaker button in the composer. JOSEPH
+  reads each new answer aloud and stops when you send another message.
+- **Voice and rate** are saved in this browser only.
+
+Voice support depends on the browser. Chrome and Edge provide both speech
+recognition and synthesis; Firefox currently lacks speech recognition; Safari
+support varies. When an API is unavailable, the control is disabled and the
+panel explains why. Speech recognition may send audio to your browser vendor's
+service, so use it only if that is acceptable for the content you speak. The
+JOSEPH server never receives or stores audio.
+
+## 6. Test
 
 ```bash
 pip install -r requirements-dev.txt
@@ -126,7 +147,7 @@ pytest
 ruff check app tests
 ```
 
-The 51 tests run against a local OpenAI-compatible stub server that implements
+The 52 tests run against a local OpenAI-compatible stub server that implements
 both chat completions and embeddings, so they exercise the real HTTP client
 paths without calling Ollama or OpenAI. PDF extraction is tested with a
 generated PDF fixture.
@@ -253,7 +274,8 @@ put the OpenAI key in browser code, and never commit a populated `.env` file.
 - **Advanced intelligence** — a bounded read-only tool loop with a clock,
   calculator, and knowledge search: done. Web research, code execution, and
   agent workflows: next.
-- **Personal voice** — speech input/output and an authorized voice profile: planned.
+- **Personal voice** — browser speech input/output with saved voice and rate
+  settings: done. A dedicated voice model, wake word, and hands-free mode: next.
 - **Desktop and mobile** — the web interface is responsive; native apps,
   authentication, and synchronization: planned.
 - **Production deployment** — monitoring, backups, and hardened operations: planned.

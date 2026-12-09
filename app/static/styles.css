@@ -319,6 +319,78 @@ button { font: inherit; color: inherit; }
   color: var(--ink-faint);
 }
 
+.voice {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.voice-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.voice-toggle input { accent-color: var(--accent); margin: 0; }
+
+.voice-field {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 0.52rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+#voice-select {
+  width: 100%;
+  padding: 7px 8px;
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 0.72rem;
+}
+
+#voice-rate {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.voice-test {
+  padding: 7px 10px;
+  background: transparent;
+  border: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 0.55rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: border-color 0.18s ease, color 0.18s ease;
+}
+
+.voice-test:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
+.voice-test:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.voice-note {
+  margin: 0;
+  min-height: 1.5em;
+  font-family: var(--mono);
+  font-size: 0.52rem;
+  line-height: 1.5;
+  color: var(--ink-faint);
+}
+
 .rail-footer {
   padding-top: 14px;
   border-top: 1px solid var(--rule);
@@ -773,6 +845,48 @@ button { font: inherit; color: inherit; }
 }
 
 .composer textarea::placeholder { color: var(--ink-faint); }
+
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.voice-button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 40px;
+  background: transparent;
+  border: 0;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: color 0.18s ease, opacity 0.18s ease;
+}
+
+.voice-button svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.voice-button:hover:not(:disabled) { color: var(--ink); }
+.voice-button:disabled { opacity: 0.3; cursor: not-allowed; }
+.voice-button.active,
+.voice-button.speaking { color: var(--accent); }
+.voice-button.listening {
+  color: var(--accent);
+  animation: voice-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes voice-pulse {
+  50% { opacity: 0.35; }
+}
 
 .send {
   display: grid;

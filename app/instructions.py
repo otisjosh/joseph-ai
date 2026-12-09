@@ -223,7 +223,8 @@ This deployment currently provides only the following capabilities:
 - No live internet or web search tool.
 - No image, audio, or video analysis.
 - No code execution or shell access.
-- No voice input or output.
+- Voice input and spoken replies through the browser's speech APIs when the
+  browser supports them. The server does not receive or store audio.
 - No ability to send messages, spend money, publish content, or act on
   external systems.
 

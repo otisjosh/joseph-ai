@@ -133,3 +133,8 @@ def test_meta_lists_tools(client: TestClient) -> None:
     tools = client.get("/api/meta").json()["tools"]
     assert tools["enabled"] is True
     assert tools["names"] == TOOL_NAMES
+
+
+def test_meta_reports_voice(client: TestClient) -> None:
+    voice = client.get("/api/meta").json()["voice"]
+    assert voice == {"input": "browser", "output": "browser"}
