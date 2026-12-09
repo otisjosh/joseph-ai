@@ -63,6 +63,55 @@ def resolve(provider: str, settings: Settings) -> str:
     return model
 
 
+def embedding_model(provider: str, settings: Settings) -> str:
+    if provider == "local":
+        return settings.ollama_embed_model
+    if provider == "cloud":
+        return settings.openai_embed_model
+    raise ProviderNotConfigured(f"Unsupported provider: {provider}")
+
+
+def _embedding_client(provider: str, settings: Settings) -> tuple[OpenAI, str]:
+    timeout = settings.joseph_request_timeout_seconds
+    if provider == "local":
+        return (
+            OpenAI(
+                base_url=settings.ollama_base_url,
+                api_key="ollama",
+                timeout=timeout,
+                max_retries=1,
+            ),
+            settings.ollama_embed_model,
+        )
+    if provider == "cloud":
+        if not settings.openai_api_key:
+            raise ProviderNotConfigured(
+                "Cloud mode is not configured. Add OPENAI_API_KEY to the server .env file."
+            )
+        return (
+            OpenAI(
+                api_key=settings.openai_api_key,
+                timeout=timeout,
+                max_retries=1,
+            ),
+            settings.openai_embed_model,
+        )
+    raise ProviderNotConfigured(f"Unsupported provider: {provider}")
+
+
+def embed(provider: str, texts: Sequence[str], settings: Settings) -> list[list[float]]:
+    """Embed texts with the provider's embedding model."""
+    client, model = _embedding_client(provider, settings)
+    try:
+        result = client.embeddings.create(model=model, input=list(texts))
+    except OpenAIError as exc:
+        raise ProviderFailure(
+            f"The {provider} embedding provider could not process the text."
+        ) from exc
+    ordered = sorted(result.data, key=lambda item: item.index)
+    return [list(item.embedding) for item in ordered]
+
+
 def complete(
     provider: str, messages: Sequence[Message], settings: Settings
 ) -> Completion:

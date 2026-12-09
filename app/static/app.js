@@ -1,9 +1,12 @@
 const state = {
   conversations: [],
+  documents: [],
   currentId: null,
   provider: localStorage.getItem("joseph.provider") || "local",
   meta: null,
   busy: false,
+  uploading: false,
+  documentMaxBytes: 262144,
   controller: null,
 };
 
@@ -14,6 +17,11 @@ const el = {
   conversations: document.getElementById("conversations"),
   conversationTemplate: document.getElementById("conversation-template"),
   count: document.getElementById("count"),
+  knowledgeCount: document.getElementById("knowledge-count"),
+  documents: document.getElementById("documents"),
+  addDocument: document.getElementById("add-document"),
+  documentInput: document.getElementById("document-input"),
+  knowledgeNote: document.getElementById("knowledge-note"),
   newChat: document.getElementById("new-chat"),
   clearAll: document.getElementById("clear-all"),
   statusDot: document.getElementById("status-dot"),
@@ -42,6 +50,7 @@ async function init() {
   }
   if (!["local", "cloud"].includes(state.provider)) state.provider = "local";
   updateProviderUI();
+  await loadDocuments();
   await loadConversations();
   if (state.conversations.length > 0) {
     await openConversation(state.conversations[0].id, { scroll: false });
@@ -117,6 +126,20 @@ function bindEvents() {
     button.addEventListener("click", () => setProvider(button.dataset.provider));
   });
 
+  el.addDocument.addEventListener("click", () => el.documentInput.click());
+
+  el.documentInput.addEventListener("change", async () => {
+    const files = Array.from(el.documentInput.files || []);
+    el.documentInput.value = "";
+    await uploadDocuments(files);
+  });
+
+  el.documents.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-document-id]");
+    if (!button) return;
+    deleteDocument(Number(button.dataset.documentId), button.dataset.documentName);
+  });
+
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeRail();
   });
@@ -133,6 +156,109 @@ async function api(path, options = {}) {
   }
   if (response.status === 204) return null;
   return response.json();
+}
+
+async function loadDocuments() {
+  try {
+    const data = await api("/api/documents");
+    state.documents = data.documents;
+    if (data.max_bytes) state.documentMaxBytes = data.max_bytes;
+  } catch {
+    state.documents = [];
+  }
+  renderDocuments();
+}
+
+function renderDocuments() {
+  el.knowledgeCount.textContent = state.documents.length;
+  el.documents.replaceChildren();
+
+  if (state.documents.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "document-empty";
+    empty.textContent = "No documents yet.";
+    el.documents.append(empty);
+    return;
+  }
+
+  for (const doc of state.documents) {
+    const item = document.createElement("li");
+    item.className = "document";
+
+    const body = document.createElement("div");
+    body.className = "document-body";
+
+    const name = document.createElement("span");
+    name.className = "document-name";
+    name.textContent = doc.name;
+    name.title = doc.name;
+
+    const meta = document.createElement("span");
+    meta.className = "document-meta";
+    meta.textContent = `${doc.chunk_count} chunk${doc.chunk_count === 1 ? "" : "s"} · ${doc.provider}`;
+
+    body.append(name, meta);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "document-delete";
+    remove.textContent = "×";
+    remove.dataset.documentId = String(doc.id);
+    remove.dataset.documentName = doc.name;
+    remove.setAttribute("aria-label", `Delete ${doc.name}`);
+
+    item.append(body, remove);
+    el.documents.append(item);
+  }
+}
+
+async function uploadDocuments(files) {
+  if (files.length === 0 || state.uploading) return;
+  state.uploading = true;
+  el.addDocument.disabled = true;
+  let added = 0;
+  let failed = 0;
+
+  for (const file of files) {
+    if (file.size > state.documentMaxBytes) {
+      failed += 1;
+      el.knowledgeNote.textContent = `${file.name} is larger than the ${Math.round(
+        state.documentMaxBytes / 1024,
+      )} KB limit.`;
+      continue;
+    }
+    try {
+      const text = await file.text();
+      await api("/api/documents", {
+        method: "POST",
+        body: JSON.stringify({ name: file.name, text, provider: state.provider }),
+      });
+      added += 1;
+    } catch (error) {
+      failed += 1;
+      el.knowledgeNote.textContent = `${file.name}: ${error.message}`;
+    }
+  }
+
+  await loadDocuments();
+  state.uploading = false;
+  el.addDocument.disabled = false;
+  if (added > 0) {
+    el.knowledgeNote.textContent = `Added ${added} document${added === 1 ? "" : "s"} to your knowledge base.`;
+  } else if (failed > 0) {
+    el.knowledgeNote.textContent = "No documents were added.";
+  }
+}
+
+async function deleteDocument(documentId, name) {
+  if (!window.confirm(`Remove "${name}" from the knowledge base?`)) return;
+  try {
+    await api(`/api/documents/${documentId}`, { method: "DELETE" });
+    await loadDocuments();
+    el.knowledgeNote.textContent = `Removed ${name}.`;
+  } catch (error) {
+    el.knowledgeNote.textContent = error.message;
+  }
 }
 
 async function loadConversations() {
@@ -299,6 +425,8 @@ async function send(rawText) {
     let content = "";
     let streamError = null;
     let doneInfo = null;
+    let sources = [];
+    let warning = null;
 
     await consumeStream(
       conversationId,
@@ -314,13 +442,17 @@ async function send(rawText) {
       (info) => {
         doneInfo = info;
       },
+      (info) => {
+        sources = info.sources || [];
+        warning = info.warning || null;
+      },
     );
 
     assistantElement.classList.remove("streaming");
     if (streamError) throw new Error(streamError);
     if (!content) throw new Error("The AI provider returned an empty response.");
 
-    addMessageFooter(assistantElement, content, doneInfo?.model);
+    addMessageFooter(assistantElement, content, doneInfo?.model, sources, warning);
     await loadConversations();
     el.statusDot.className = "status-dot ok";
     el.statusText.textContent = `${state.provider === "local" ? "Local inference" : "Cloud inference"} ready`;
@@ -345,7 +477,7 @@ async function send(rawText) {
   }
 }
 
-async function consumeStream(conversationId, text, onDelta, onError, onDone) {
+async function consumeStream(conversationId, text, onDelta, onError, onDone, onSources) {
   const controller = new AbortController();
   state.controller = controller;
 
@@ -386,6 +518,8 @@ async function consumeStream(conversationId, text, onDelta, onError, onDone) {
         onError(event.data.detail || "The AI provider could not complete the request.");
       } else if (event.event === "done") {
         onDone(event.data);
+      } else if (event.event === "sources") {
+        onSources(event.data);
       }
     }
   }
@@ -432,7 +566,7 @@ function addMessageElement(role, content, options = {}) {
   return article;
 }
 
-function addMessageFooter(article, content, model) {
+function addMessageFooter(article, content, model, sources = [], warning = null) {
   if (article.querySelector(".msg-foot")) return;
   const foot = document.createElement("div");
   foot.className = "msg-foot";
@@ -440,6 +574,25 @@ function addMessageFooter(article, content, model) {
   if (model) {
     const badge = document.createElement("span");
     badge.textContent = model;
+    foot.append(badge);
+  }
+
+  if (sources.length > 0) {
+    const names = [...new Set(sources.map((source) => source.name))];
+    const badge = document.createElement("span");
+    badge.className = "sources";
+    badge.textContent = `Sources · ${names.join(", ")}`;
+    badge.title = sources
+      .map((source) => `${source.name} (${Math.round(source.score * 100)}% match)`)
+      .join("\n");
+    foot.append(badge);
+  }
+
+  if (warning) {
+    const badge = document.createElement("span");
+    badge.className = "knowledge-warning";
+    badge.textContent = "Knowledge unavailable";
+    badge.title = warning;
     foot.append(badge);
   }
 

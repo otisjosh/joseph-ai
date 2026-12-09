@@ -1,7 +1,7 @@
 # JOSEPH AI
 
-A local-first, hybrid AI assistant with a FastAPI backend, streaming chat, and
-persistent conversation memory that stays on your machine.
+A local-first, hybrid AI assistant with streaming chat, persistent conversation
+memory, and a private document knowledge base that stays on your machine.
 
 ## What works today
 
@@ -9,14 +9,16 @@ persistent conversation memory that stays on your machine.
 - A responsive web interface at `/` with an archive of saved conversations.
 - Streaming responses over server-sent events.
 - SQLite-backed conversation history with a configurable retention window.
-- User controls to delete one conversation or every conversation.
+- A private knowledge base: add notes, transcripts, and reference files, then
+  get answers grounded in them with cited sources.
+- User controls to delete one conversation, every conversation, or a document.
 - Request size limits, per-IP rate limiting, bounded concurrency, and request IDs.
 - Health and metadata endpoints, plus the original stateless `/api/chat` route.
 
 ## Requirements
 
 - Python 3.11+
-- [Ollama](https://ollama.com/) for local inference
+- [Ollama](https://ollama.com/) for local inference and embeddings
 - An OpenAI API key only if you want cloud mode
 
 ## 1. Configure
@@ -32,12 +34,16 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Edit `.env`. For local mode, start Ollama and pull the configured model:
+Edit `.env`. For local mode, start Ollama and pull both models:
 
 ```bash
 ollama pull qwen2.5:14b
+ollama pull nomic-embed-text
 ollama serve
 ```
+
+`nomic-embed-text` powers knowledge search. Without it, chat still works but
+the knowledge base cannot add or search documents.
 
 Cloud mode is disabled until `OPENAI_API_KEY` is set. The key is read by the
 server only and is never sent to the browser.
@@ -51,10 +57,29 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 Open <http://127.0.0.1:8000/> for the chat interface, or
 <http://127.0.0.1:8000/docs> for the interactive API documentation.
 
-The first run creates `data/joseph.db`. Conversation history is written there;
-add `data/` to your backups if you want to keep it.
+The first run creates `data/joseph.db`. Conversations and document chunks live
+there; add `data/` to your backups if you want to keep them.
 
-## 3. Test
+## 3. Add knowledge
+
+Use **Knowledge → Add document** in the sidebar, or call the API directly:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/documents \
+  -H "Content-Type: application/json" \
+  -d '{"name":"orion-notes.md","text":"The Orion protocol uses quorum reads.","provider":"local"}'
+```
+
+Text-like files are supported: `.txt`, `.md`, `.markdown`, `.csv`, `.json`,
+and `.log`. Uploads are capped at 256 KB by default, split into chunks of about
+1,200 characters, and embedded with the provider's embedding model. Each answer
+lists the documents that contributed context. PDFs and OCR are not supported yet.
+
+Documents are scoped by embedding provider. A document added in local mode is
+not retrieved in cloud mode until it is added again there, because the two
+embedding spaces are not comparable. Deleting a document removes its chunks.
+
+## 4. Test
 
 ```bash
 pip install -r requirements-dev.txt
@@ -62,8 +87,9 @@ pytest
 ruff check app tests
 ```
 
-The tests run against a local OpenAI-compatible stub server, so they exercise
-the real HTTP client path without calling Ollama or OpenAI.
+The 34 tests run against a local OpenAI-compatible stub server that implements
+both chat completions and embeddings, so they exercise the real HTTP client
+paths without calling Ollama or OpenAI.
 
 ## API
 
@@ -73,7 +99,7 @@ server's configured provider unless a request names one explicitly.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Liveness probe |
-| `GET` | `/api/meta` | App name, provider availability, model names, retention |
+| `GET` | `/api/meta` | App name, provider availability, models, retention, knowledge status |
 | `GET` | `/api/conversations` | List conversations, newest activity first |
 | `POST` | `/api/conversations` | Create a conversation (`title`, `provider`) |
 | `GET` | `/api/conversations/{id}` | Read a conversation and its messages |
@@ -81,15 +107,20 @@ server's configured provider unless a request names one explicitly.
 | `DELETE` | `/api/conversations` | Delete every conversation |
 | `POST` | `/api/conversations/{id}/messages` | Send a message, return the full reply |
 | `POST` | `/api/conversations/{id}/messages/stream` | Send a message, stream the reply |
+| `GET` | `/api/documents` | List knowledge documents |
+| `POST` | `/api/documents` | Add a document (`name`, `text`, `provider`) |
+| `DELETE` | `/api/documents/{id}` | Delete one document |
+| `DELETE` | `/api/documents` | Delete every document |
 | `POST` | `/api/chat` | Stateless single-turn chat (no persistence) |
 
 Streaming responses use `text/event-stream` with these events:
 
 ```
-event: meta    data: {"conversation_id": "...", "provider": "local"}
-event: delta   data: {"delta": "partial text"}
-event: done    data: {"message_id": 12, "provider": "local", "model": "..."}
-event: error   data: {"detail": "safe message"}
+event: meta     data: {"conversation_id": "...", "provider": "local"}
+event: sources  data: {"sources": [{"name": "orion-notes.md", "score": 0.62}], "warning": null}
+event: delta    data: {"delta": "partial text"}
+event: done     data: {"message_id": 12, "provider": "local", "model": "..."}
+event: error    data: {"detail": "safe message"}
 ```
 
 Example:
@@ -100,10 +131,10 @@ CONVERSATION=$(curl -s -X POST http://127.0.0.1:8000/api/conversations \
 
 curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/messages/stream" \
   -H "Content-Type: application/json" \
-  -d '{"message":"Introduce yourself and explain what you can do."}'
+  -d '{"message":"What does my Orion note say about quorums?"}'
 ```
 
-## Memory and retention
+## Memory and retrieval
 
 - Each conversation stores its messages in SQLite and sends the most recent
   `JOSEPH_HISTORY_LIMIT` messages back to the model on the next turn.
@@ -113,12 +144,16 @@ curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/messag
   `0` to keep conversations until the user deletes them.
 - The interface shows the active retention policy and provides single and
   bulk delete controls.
+- Documents are chunked, embedded, and stored beside conversations. On each
+  turn the question is embedded, the top `JOSEPH_KNOWLEDGE_CHUNKS` matches above
+  `JOSEPH_KNOWLEDGE_MIN_SCORE` are added to the system prompt, and their names
+  are reported as sources.
 - If a provider call fails, the unanswered user message is removed so a retry
-  does not create duplicates.
+  does not create duplicates. If only knowledge search fails, the chat continues
+  with a warning instead of blocking the reply.
 
-SQLite keeps the starter easy to run and back up. PostgreSQL, document
-retrieval, and a personal knowledge base are the next step for multi-user or
-larger deployments.
+SQLite keeps the starter easy to run and back up. PostgreSQL and larger-scale
+retrieval are the next step for multi-user or bigger collections.
 
 ## Configuration
 
@@ -126,15 +161,24 @@ larger deployments.
 | --- | --- | --- |
 | `JOSEPH_DEFAULT_PROVIDER` | `local` | Provider used when a request does not choose one |
 | `OPENAI_API_KEY` | empty | Enables cloud mode |
-| `OPENAI_MODEL` | `gpt-4.1-mini` | Cloud model name |
+| `OPENAI_MODEL` | `gpt-4.1-mini` | Cloud chat model |
+| `OPENAI_EMBED_MODEL` | `text-embedding-3-small` | Cloud embedding model |
 | `OLLAMA_BASE_URL` | `http://127.0.0.1:11434/v1` | Ollama's OpenAI-compatible endpoint |
-| `OLLAMA_MODEL` | `qwen2.5:14b` | Local model name |
+| `OLLAMA_MODEL` | `qwen2.5:14b` | Local chat model |
+| `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Local embedding model |
 | `JOSEPH_DATABASE_PATH` | `data/joseph.db` | SQLite file location |
 | `JOSEPH_RETENTION_DAYS` | `30` | Inactivity window before deletion; `0` disables expiry |
 | `JOSEPH_HISTORY_LIMIT` | `20` | Messages of history sent per turn |
+| `JOSEPH_KNOWLEDGE_ENABLED` | `true` | Enable retrieval for chat |
+| `JOSEPH_KNOWLEDGE_CHUNKS` | `4` | Excerpts added per turn |
+| `JOSEPH_KNOWLEDGE_MIN_SCORE` | `0.25` | Minimum cosine similarity for a match |
+| `JOSEPH_CHUNK_CHARS` | `1200` | Target chunk size |
+| `JOSEPH_CHUNK_OVERLAP` | `200` | Overlap when a paragraph must be split |
+| `JOSEPH_MAX_DOCUMENT_BYTES` | `262144` | Maximum document size |
+| `JOSEPH_MAX_DOCUMENT_CHUNKS` | `400` | Maximum chunks per document |
 | `JOSEPH_RATE_LIMIT_PER_MINUTE` | `60` | Per-IP API budget; `0` disables it |
 | `JOSEPH_MAX_CONCURRENT_REQUESTS` | `16` | In-flight API requests before fast `503` |
-| `JOSEPH_MAX_REQUEST_BYTES` | `65536` | Maximum request body size |
+| `JOSEPH_MAX_REQUEST_BYTES` | `524288` | Maximum request body size |
 | `JOSEPH_REQUEST_TIMEOUT_SECONDS` | `120` | Provider timeout |
 | `JOSEPH_CORS_ORIGINS` | localhost:3000 | Comma-separated browser origins |
 
@@ -151,13 +195,17 @@ This is still a development starter. Before exposing it to a network:
 - Add audit logging, encrypted backups, and a documented recovery plan.
 - Require explicit approval before consequential external actions.
 
-Keep the server bound to `127.0.0.1` until those controls exist. Never put the
-OpenAI key in browser code, and never commit a populated `.env` file.
+Uploaded documents are untrusted input. The retrieval prompt tells the model to
+treat excerpts as reference material rather than instructions, but that is a
+mitigation, not a guarantee. Review documents before adding them, and keep the
+server bound to `127.0.0.1` until authentication and authorization exist. Never
+put the OpenAI key in browser code, and never commit a populated `.env` file.
 
 ## Roadmap
 
-- **Intelligent memory** — SQLite conversation memory and retention: done.
-  PostgreSQL, document retrieval, and a personal knowledge base: next.
+- **Intelligent memory** — SQLite conversation memory, retention, and document
+  retrieval with citations: done. PostgreSQL, PDF/OCR ingestion, and larger
+  collections: next.
 - **Advanced intelligence** — agent orchestration, research, specialist agents,
   and permissioned tool execution: planned.
 - **Personal voice** — speech input/output and an authorized voice profile: planned.

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JOSEPH — Universal AI Assistant</title>
-  <meta name="description" content="A local-first AI assistant with persistent, user-controlled conversation memory.">
+  <meta name="description" content="A local-first AI assistant with persistent conversation memory and a private knowledge base.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
@@ -34,6 +34,21 @@
       </div>
 
       <nav class="conversations" id="conversations" aria-label="Saved conversations"></nav>
+
+      <div class="rail-label">
+        <span>Knowledge</span>
+        <span id="knowledge-count" class="count">0</span>
+      </div>
+
+      <div class="knowledge">
+        <button class="add-document" id="add-document" type="button">
+          <span>Add document</span>
+          <span aria-hidden="true">+</span>
+        </button>
+        <input id="document-input" type="file" accept=".txt,.md,.markdown,.csv,.json,.log" multiple hidden>
+        <ul class="documents" id="documents" aria-label="Knowledge documents"></ul>
+        <p class="knowledge-note" id="knowledge-note">Notes, transcripts, and references.</p>
+      </div>
 
       <footer class="rail-footer">
         <div class="status">

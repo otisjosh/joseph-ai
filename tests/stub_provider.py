@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+_EMBED_DIMENSIONS = 512
 
 
 class StubProvider:
     def __init__(self) -> None:
         self.requests: list[dict] = []
         self.fail_next = False
+        self.fail_embeddings = False
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -21,11 +27,14 @@ class StubProvider:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 outer.requests.append(body)
 
-                if self.path != "/v1/chat/completions":
-                    self._json(404, {"error": {"message": "not found"}})
-                    return
                 if outer.fail_next:
                     self._json(500, {"error": {"message": "stub failure"}})
+                    return
+                if self.path == "/v1/embeddings":
+                    self._embeddings(body)
+                    return
+                if self.path != "/v1/chat/completions":
+                    self._json(404, {"error": {"message": "not found"}})
                     return
 
                 messages = body.get("messages", [])
@@ -42,6 +51,30 @@ class StubProvider:
                     self._stream(content, body.get("model", "stub"))
                 else:
                     self._completion(content, body.get("model", "stub"))
+
+            def _embeddings(self, body: dict) -> None:
+                if outer.fail_embeddings:
+                    self._json(500, {"error": {"message": "stub embedding failure"}})
+                    return
+                raw = body.get("input", "")
+                texts = [raw] if isinstance(raw, str) else list(raw)
+                data = [
+                    {
+                        "object": "embedding",
+                        "index": index,
+                        "embedding": _vector(text),
+                    }
+                    for index, text in enumerate(texts)
+                ]
+                self._json(
+                    200,
+                    {
+                        "object": "list",
+                        "data": data,
+                        "model": body.get("model", "stub-embed"),
+                        "usage": {"prompt_tokens": 1, "total_tokens": 1},
+                    },
+                )
 
             def _completion(self, content: str, model: str) -> None:
                 self._json(
@@ -125,3 +158,14 @@ class StubProvider:
         self._server.shutdown()
         self._server.server_close()
         self._thread.join(timeout=5)
+
+
+def _vector(text: str, dimensions: int = _EMBED_DIMENSIONS) -> list[float]:
+    """Hashed bag-of-words embedding: shared words produce higher similarity."""
+    vector = [0.0] * dimensions
+    for token in re.findall(r"[a-z0-9]+", text.lower()):
+        vector[zlib.crc32(token.encode()) % dimensions] += 1.0
+    norm = math.sqrt(sum(value * value for value in vector))
+    if norm == 0:
+        return vector
+    return [value / norm for value in vector]

@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4.1-mini"
     ollama_base_url: str = "http://127.0.0.1:11434/v1"
     ollama_model: str = "qwen2.5:14b"
+    ollama_embed_model: str = "nomic-embed-text"
+    openai_embed_model: str = "text-embedding-3-small"
 
     # Conversation storage and retention. Retention 0 keeps conversations until
     # they are deleted explicitly.
@@ -19,10 +21,20 @@ class Settings(BaseSettings):
     joseph_retention_days: int = Field(default=30, ge=0, le=3650)
     joseph_history_limit: int = Field(default=20, ge=1, le=100)
 
+    # Knowledge base. Retrieval only uses documents embedded with the model
+    # selected for the active provider.
+    joseph_knowledge_enabled: bool = True
+    joseph_knowledge_chunks: int = Field(default=4, ge=1, le=20)
+    joseph_knowledge_min_score: float = Field(default=0.25, ge=0.0, le=1.0)
+    joseph_chunk_chars: int = Field(default=1200, ge=200, le=8000)
+    joseph_chunk_overlap: int = Field(default=200, ge=0, le=2000)
+    joseph_max_document_bytes: int = Field(default=262144, ge=1024, le=5242880)
+    joseph_max_document_chunks: int = Field(default=400, ge=1, le=5000)
+
     # Request controls. A rate limit of 0 disables it.
     joseph_rate_limit_per_minute: int = Field(default=60, ge=0, le=10000)
     joseph_max_concurrent_requests: int = Field(default=16, ge=1, le=1000)
-    joseph_max_request_bytes: int = Field(default=65536, ge=1024, le=10485760)
+    joseph_max_request_bytes: int = Field(default=524288, ge=1024, le=10485760)
     joseph_request_timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
     joseph_cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 

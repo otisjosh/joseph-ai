@@ -17,6 +17,12 @@ from app import providers
 from app.config import Settings
 from app.config import settings as default_settings
 from app.instructions import JOSEPH_SYSTEM_PROMPT
+from app.knowledge import (
+    Document,
+    KnowledgeStore,
+    ingest,
+    retrieve,
+)
 from app.limits import (
     ConcurrencyLimitMiddleware,
     RateLimiter,
@@ -40,18 +46,28 @@ class ChatRequest(BaseModel):
     provider: Literal["local", "cloud"] | None = None
 
 
+class DocumentCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1)
+    provider: Literal["local", "cloud"] | None = None
+
+
 class ChatResponse(BaseModel):
     conversation_id: str
     assistant: str
     provider: str
     model: str
     message_id: int | None = None
+    sources: list[dict[str, object]] = []
+    warning: str | None = None
 
 
 class StatelessChatResponse(BaseModel):
     assistant: str
     provider: str
     model: str
+    sources: list[dict[str, object]] = []
+    warning: str | None = None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -59,6 +75,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = ConversationStore(app_settings.joseph_database_path)
     store.initialize()
     store.purge_expired(app_settings.joseph_retention_days)
+    knowledge = KnowledgeStore(app_settings.joseph_database_path)
+    knowledge.initialize()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -74,10 +92,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.2.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.3.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store
+    app.state.knowledge = knowledge
 
     app.add_middleware(
         RequestSizeLimitMiddleware, max_bytes=app_settings.joseph_max_request_bytes
@@ -116,6 +135,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "models": {
                 "local": app_settings.ollama_model,
                 "cloud": app_settings.openai_model,
+            },
+            "knowledge": {
+                "enabled": app_settings.joseph_knowledge_enabled,
+                "documents": len(knowledge.list()),
+                "top_k": app_settings.joseph_knowledge_chunks,
+                "min_score": app_settings.joseph_knowledge_min_score,
+                "embed_models": {
+                    "local": app_settings.ollama_embed_model,
+                    "cloud": app_settings.openai_embed_model,
+                },
             },
         }
 
@@ -166,14 +195,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def delete_all_conversations() -> dict[str, int]:
         return {"deleted": store.clear()}
 
+    @app.get("/api/documents")
+    def list_documents() -> dict[str, object]:
+        return {
+            "documents": [_document_dict(document) for document in knowledge.list()],
+            "max_bytes": app_settings.joseph_max_document_bytes,
+        }
+
+    @app.post("/api/documents", status_code=201)
+    def add_document(payload: DocumentCreate) -> dict[str, object]:
+        size = len(payload.text.encode("utf-8"))
+        if size > app_settings.joseph_max_document_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    "The document is larger than the"
+                    f" {app_settings.joseph_max_document_bytes} byte limit."
+                ),
+            )
+        provider = payload.provider or app_settings.joseph_default_provider
+        try:
+            document = ingest(
+                knowledge, provider, app_settings, payload.name, payload.text
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except providers.ProviderNotConfigured as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except providers.ProviderFailure as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return _document_dict(document)
+
+    @app.delete("/api/documents/{document_id}", status_code=204)
+    def delete_document(document_id: int) -> None:
+        if not knowledge.delete(document_id):
+            raise HTTPException(status_code=404, detail="Document not found.")
+
+    @app.delete("/api/documents")
+    def delete_all_documents() -> dict[str, int]:
+        return {"deleted": knowledge.clear()}
+
     @app.post(
         "/api/conversations/{conversation_id}/messages", response_model=ChatResponse
     )
     def send_message(conversation_id: str, payload: ChatRequest) -> ChatResponse:
         conversation = _require_conversation(store, conversation_id)
         provider = payload.provider or conversation.provider
+        retrieval = retrieve(knowledge, provider, payload.message, app_settings)
         messages = _build_messages(
-            store, conversation, payload.message, app_settings.joseph_history_limit
+            store,
+            conversation,
+            payload.message,
+            app_settings.joseph_history_limit,
+            knowledge_context=retrieval.context,
         )
         user_message = store.add_message(
             conversation.id, "user", payload.message, provider=provider
@@ -203,6 +277,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             provider=completion.provider,
             model=completion.model,
             message_id=assistant_message.id if assistant_message else None,
+            sources=retrieval.sources,
+            warning=retrieval.warning,
         )
 
     @app.post("/api/conversations/{conversation_id}/messages/stream")
@@ -213,8 +289,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             model = providers.resolve(provider, app_settings)
         except providers.ProviderNotConfigured as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        retrieval = retrieve(knowledge, provider, payload.message, app_settings)
         messages = _build_messages(
-            store, conversation, payload.message, app_settings.joseph_history_limit
+            store,
+            conversation,
+            payload.message,
+            app_settings.joseph_history_limit,
+            knowledge_context=retrieval.context,
         )
         user_message = store.add_message(
             conversation.id, "user", payload.message, provider=provider
@@ -227,6 +308,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield _sse(
                 "meta", {"conversation_id": conversation.id, "provider": provider}
             )
+            if retrieval.sources or retrieval.warning:
+                yield _sse(
+                    "sources",
+                    {"sources": retrieval.sources, "warning": retrieval.warning},
+                )
             parts: list[str] = []
             try:
                 for delta in providers.stream(provider, messages, app_settings):
@@ -272,8 +358,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/chat", response_model=StatelessChatResponse)
     def chat(payload: ChatRequest) -> StatelessChatResponse:
         provider = payload.provider or app_settings.joseph_default_provider
+        retrieval = retrieve(knowledge, provider, payload.message, app_settings)
+        system_prompt = JOSEPH_SYSTEM_PROMPT
+        if retrieval.context:
+            system_prompt = f"{JOSEPH_SYSTEM_PROMPT}\n\n{retrieval.context}"
         messages = [
-            {"role": "system", "content": JOSEPH_SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": payload.message},
         ]
         try:
@@ -286,6 +376,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             assistant=completion.content,
             provider=completion.provider,
             model=completion.model,
+            sources=retrieval.sources,
+            warning=retrieval.warning,
         )
 
     return app
@@ -311,9 +403,13 @@ def _build_messages(
     conversation: Conversation,
     message: str,
     history_limit: int,
+    knowledge_context: str | None = None,
 ) -> list[dict[str, str]]:
     history = store.history(conversation.id, history_limit)
-    messages = [{"role": "system", "content": JOSEPH_SYSTEM_PROMPT}]
+    system_prompt = JOSEPH_SYSTEM_PROMPT
+    if knowledge_context:
+        system_prompt = f"{JOSEPH_SYSTEM_PROMPT}\n\n{knowledge_context}"
+    messages = [{"role": "system", "content": system_prompt}]
     messages.extend({"role": item.role, "content": item.content} for item in history)
     messages.append({"role": "user", "content": message})
     return messages
@@ -327,6 +423,18 @@ def _conversation_dict(conversation: Conversation) -> dict[str, object]:
         "created_at": conversation.created_at,
         "updated_at": conversation.updated_at,
         "messages": [_message_dict(message) for message in conversation.messages],
+    }
+
+
+def _document_dict(document: Document) -> dict[str, object]:
+    return {
+        "id": document.id,
+        "name": document.name,
+        "provider": document.provider,
+        "model": document.model,
+        "size": document.size,
+        "chunk_count": document.chunk_count,
+        "created_at": document.created_at,
     }
 
 
