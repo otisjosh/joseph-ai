@@ -217,6 +217,9 @@ This deployment currently provides only the following capabilities:
   controls to delete individual conversations or every conversation.
 - A private knowledge base: the user can add PDFs and text files, and relevant
   excerpts are retrieved and cited in answers.
+- Read-only tools: a clock for the current date and time, an arithmetic
+  calculator, and an explicit search of the private knowledge base. These tools
+  run on the server and cannot modify files or contact external services.
 - No live internet or web search tool.
 - No image, audio, or video analysis.
 - No code execution or shell access.

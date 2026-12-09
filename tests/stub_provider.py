@@ -17,6 +17,7 @@ class StubProvider:
         self.requests: list[dict] = []
         self.fail_next = False
         self.fail_embeddings = False
+        self.fail_tools = False
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -29,6 +30,9 @@ class StubProvider:
 
                 if outer.fail_next:
                     self._json(500, {"error": {"message": "stub failure"}})
+                    return
+                if outer.fail_tools and body.get("tools"):
+                    self._json(400, {"error": {"message": "tools are not supported"}})
                     return
                 if self.path == "/v1/embeddings":
                     self._embeddings(body)
@@ -46,11 +50,140 @@ class StubProvider:
                     ),
                     "",
                 )
-                content = f"Echo: {last_user}"
+                tool_messages = [
+                    item for item in messages if item.get("role") == "tool"
+                ]
+                wants_tool = (
+                    bool(body.get("tools"))
+                    and not tool_messages
+                    and "calculate" in last_user.lower()
+                )
+                if wants_tool:
+                    if body.get("stream"):
+                        self._tool_stream(body.get("model", "stub"))
+                    else:
+                        self._tool_completion(body.get("model", "stub"))
+                    return
+
+                if tool_messages:
+                    content = f"Tool result: {tool_messages[-1].get('content', '')}"
+                else:
+                    content = f"Echo: {last_user}"
                 if body.get("stream"):
                     self._stream(content, body.get("model", "stub"))
                 else:
                     self._completion(content, body.get("model", "stub"))
+
+            def _tool_completion(self, model: str) -> None:
+                self._json(
+                    200,
+                    {
+                        "id": "chatcmpl-stub",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": None,
+                                    "tool_calls": [
+                                        {
+                                            "id": "call_stub",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "calculate",
+                                                "arguments": '{"expression": "2 + 2"}',
+                                            },
+                                        }
+                                    ],
+                                },
+                                "finish_reason": "tool_calls",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": 1,
+                            "completion_tokens": 1,
+                            "total_tokens": 2,
+                        },
+                    },
+                )
+
+            def _tool_stream(self, model: str) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+                chunks = [
+                    {
+                        "id": "chatcmpl-stub",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {
+                                    "role": "assistant",
+                                    "content": None,
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": "call_stub",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "calculate",
+                                                "arguments": '{"expression":',
+                                            },
+                                        }
+                                    ],
+                                },
+                                "finish_reason": None,
+                            }
+                        ],
+                    },
+                    {
+                        "id": "chatcmpl-stub",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "function": {"arguments": ' "2 + 2"}'},
+                                        }
+                                    ]
+                                },
+                                "finish_reason": None,
+                            }
+                        ],
+                    },
+                    {
+                        "id": "chatcmpl-stub",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {},
+                                "finish_reason": "tool_calls",
+                            }
+                        ],
+                    },
+                ]
+                for chunk in chunks:
+                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
 
             def _embeddings(self, body: dict) -> None:
                 if outer.fail_embeddings:

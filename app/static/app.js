@@ -460,6 +460,7 @@ async function send(rawText) {
         sources = info.sources || [];
         warning = info.warning || null;
       },
+      (tool) => addToolNote(assistantElement, tool),
     );
 
     assistantElement.classList.remove("streaming");
@@ -491,7 +492,15 @@ async function send(rawText) {
   }
 }
 
-async function consumeStream(conversationId, text, onDelta, onError, onDone, onSources) {
+async function consumeStream(
+  conversationId,
+  text,
+  onDelta,
+  onError,
+  onDone,
+  onSources,
+  onTool,
+) {
   const controller = new AbortController();
   state.controller = controller;
 
@@ -534,6 +543,8 @@ async function consumeStream(conversationId, text, onDelta, onError, onDone, onS
         onDone(event.data);
       } else if (event.event === "sources") {
         onSources(event.data);
+      } else if (event.event === "tool") {
+        onTool(event.data);
       }
     }
   }
@@ -582,6 +593,16 @@ function addMessageElement(role, content, options = {}) {
   el.messages.append(article);
   if (options.animate !== false) scrollToBottom();
   return article;
+}
+
+function addToolNote(article, info) {
+  if (!article) return;
+  const note = document.createElement("div");
+  note.className = "tool-note";
+  note.textContent = `Tool · ${info.name}`;
+  if (info.arguments) note.title = info.arguments;
+  const content = article.querySelector(".content");
+  article.insertBefore(note, content);
 }
 
 function addMessageFooter(article, content, model, sources = [], warning = null) {

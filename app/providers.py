@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from openai import OpenAI, OpenAIError
 
@@ -25,6 +26,21 @@ class ProviderFailure(ProviderError):
 @dataclass(frozen=True)
 class Completion:
     content: str
+    provider: str
+    model: str
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class ToolCompletion:
+    content: str
+    tool_calls: list[ToolCall]
     provider: str
     model: str
 
@@ -124,6 +140,74 @@ def complete(
         ) from exc
     content = result.choices[0].message.content or ""
     return Completion(content=content, provider=provider, model=model)
+
+
+def complete_with_tools(
+    provider: str,
+    messages: Sequence[Message],
+    tools: Sequence[dict[str, object]],
+    settings: Settings,
+) -> ToolCompletion:
+    client, model = _client(provider, settings)
+    try:
+        result = client.chat.completions.create(
+            model=model,
+            messages=list(messages),
+            tools=list(tools),
+            tool_choice="auto",
+        )
+    except OpenAIError as exc:
+        raise ProviderFailure(
+            f"The {provider} AI provider could not complete the request."
+        ) from exc
+    message = result.choices[0].message
+    calls = [
+        ToolCall(
+            id=call.id,
+            name=call.function.name,
+            arguments=call.function.arguments or "{}",
+        )
+        for call in (message.tool_calls or [])
+        if call.function
+    ]
+    return ToolCompletion(
+        content=message.content or "",
+        tool_calls=calls,
+        provider=provider,
+        model=model,
+    )
+
+
+def open_stream(
+    provider: str,
+    messages: Sequence[Message],
+    settings: Settings,
+    tools: Sequence[dict[str, object]] | None = None,
+) -> Iterator[Any]:
+    client, model = _client(provider, settings)
+    options: dict[str, Any] = {
+        "model": model,
+        "messages": list(messages),
+        "stream": True,
+    }
+    if tools:
+        options["tools"] = list(tools)
+        options["tool_choice"] = "auto"
+    try:
+        return client.chat.completions.create(**options)
+    except OpenAIError as exc:
+        raise ProviderFailure(
+            f"The {provider} AI provider could not start the request."
+        ) from exc
+
+
+def iter_stream(stream: Iterable[Any]) -> Iterator[Any]:
+    try:
+        yield from stream
+    except OpenAIError as exc:
+        raise ProviderFailure(
+            "The AI provider stopped before finishing the response."
+        ) from exc
 
 
 def stream(

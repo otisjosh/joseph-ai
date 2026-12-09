@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import providers
+from app import agent, providers
 from app.config import Settings
 from app.config import settings as default_settings
 from app.instructions import JOSEPH_SYSTEM_PROMPT
@@ -32,6 +32,7 @@ from app.limits import (
     RequestSizeLimitMiddleware,
 )
 from app.memory import Conversation, ConversationStore, Message
+from app.tools import TOOL_NAMES, ToolContext
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_MESSAGE_CHARS = 12_000
@@ -61,6 +62,7 @@ class ChatResponse(BaseModel):
     message_id: int | None = None
     sources: list[dict[str, object]] = []
     warning: str | None = None
+    tools_used: list[str] = []
 
 
 class StatelessChatResponse(BaseModel):
@@ -69,6 +71,7 @@ class StatelessChatResponse(BaseModel):
     model: str
     sources: list[dict[str, object]] = []
     warning: str | None = None
+    tools_used: list[str] = []
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -93,7 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.5.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.6.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store
@@ -136,6 +139,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "models": {
                 "local": app_settings.ollama_model,
                 "cloud": app_settings.openai_model,
+            },
+            "tools": {
+                "enabled": app_settings.joseph_tools_enabled,
+                "names": TOOL_NAMES,
+                "max_rounds": app_settings.joseph_max_tool_rounds,
             },
             "knowledge": {
                 "enabled": app_settings.joseph_knowledge_enabled,
@@ -287,6 +295,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def send_message(conversation_id: str, payload: ChatRequest) -> ChatResponse:
         conversation = _require_conversation(store, conversation_id)
         provider = payload.provider or conversation.provider
+        try:
+            model = providers.resolve(provider, app_settings)
+        except providers.ProviderNotConfigured as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         retrieval = retrieve(knowledge, provider, payload.message, app_settings)
         messages = _build_messages(
             store,
@@ -301,8 +313,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user_message is None:
             raise HTTPException(status_code=404, detail="Conversation not found.")
 
+        context = ToolContext(knowledge, provider, app_settings)
         try:
-            completion = providers.complete(provider, messages, app_settings)
+            content, tool_uses = agent.complete(
+                provider, messages, app_settings, context
+            )
         except providers.ProviderNotConfigured as exc:
             store.delete_message(user_message.id)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -313,19 +328,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         assistant_message = store.add_message(
             conversation.id,
             "assistant",
-            completion.content,
-            provider=completion.provider,
-            model=completion.model,
+            content,
+            provider=provider,
+            model=model,
             sources=retrieval.sources or None,
         )
         return ChatResponse(
             conversation_id=conversation.id,
-            assistant=completion.content,
-            provider=completion.provider,
-            model=completion.model,
+            assistant=content,
+            provider=provider,
+            model=model,
             message_id=assistant_message.id if assistant_message else None,
             sources=retrieval.sources,
             warning=retrieval.warning,
+            tools_used=[use.name for use in tool_uses],
         )
 
     @app.post("/api/conversations/{conversation_id}/messages/stream")
@@ -361,10 +377,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     {"sources": retrieval.sources, "warning": retrieval.warning},
                 )
             parts: list[str] = []
+            context = ToolContext(knowledge, provider, app_settings)
             try:
-                for delta in providers.stream(provider, messages, app_settings):
-                    parts.append(delta)
-                    yield _sse("delta", {"delta": delta})
+                for event in agent.stream(provider, messages, app_settings, context):
+                    if event.kind == "delta":
+                        delta = str(event.data["delta"])
+                        parts.append(delta)
+                        yield _sse("delta", {"delta": delta})
+                    elif event.kind == "tool":
+                        yield _sse(
+                            "tool",
+                            {
+                                "name": event.data["name"],
+                                "arguments": event.data["arguments"],
+                            },
+                        )
             except providers.ProviderError as exc:
                 store.delete_message(user_message.id)
                 yield _sse("error", {"detail": str(exc)})
@@ -419,17 +446,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {"role": "user", "content": payload.message},
         ]
         try:
-            completion = providers.complete(provider, messages, app_settings)
+            model = providers.resolve(provider, app_settings)
         except providers.ProviderNotConfigured as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        context = ToolContext(knowledge, provider, app_settings)
+        try:
+            content, tool_uses = agent.complete(
+                provider, messages, app_settings, context
+            )
         except providers.ProviderFailure as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return StatelessChatResponse(
-            assistant=completion.content,
-            provider=completion.provider,
-            model=completion.model,
+            assistant=content,
+            provider=provider,
+            model=model,
             sources=retrieval.sources,
             warning=retrieval.warning,
+            tools_used=[use.name for use in tool_uses],
         )
 
     return app

@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     joseph_max_upload_bytes: int = Field(default=2097152, ge=1024, le=26214400)
     joseph_max_document_chunks: int = Field(default=400, ge=1, le=5000)
 
+    # Tool calling. Tools are read-only and run inside the server process.
+    joseph_tools_enabled: bool = True
+    joseph_max_tool_rounds: int = Field(default=3, ge=1, le=8)
+
     # Request controls. A rate limit of 0 disables it.
     joseph_rate_limit_per_minute: int = Field(default=60, ge=0, le=10000)
     joseph_max_concurrent_requests: int = Field(default=16, ge=1, le=1000)

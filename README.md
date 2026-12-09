@@ -15,6 +15,7 @@ memory, and a private document knowledge base that stays on your machine.
 - User controls to delete one conversation, every conversation, or a document.
 - Request size limits, per-IP rate limiting, bounded concurrency, and request IDs.
 - Health and metadata endpoints, plus the original stateless `/api/chat` route.
+- A bounded tool loop with a clock, a calculator, and explicit knowledge search.
 
 ## Behavior and capabilities
 
@@ -22,8 +23,8 @@ JOSEPH runs with a detailed system prompt covering identity, reasoning, research
 honesty, safety, memory, and agent conduct. The prompt also carries a
 ground-truth capability list, so the model does not claim tools it does not
 have. Today that means chat, conversation memory, and the private knowledge
-base; there is no live web search, media analysis, code execution, voice, or
-external action capability.
+base plus three read-only tools. There is no live web search, media analysis,
+code execution, voice, or external action capability.
 
 ## Requirements
 
@@ -100,7 +101,24 @@ Documents are scoped by embedding provider. A document added in local mode is
 not retrieved in cloud mode until it is added again there, because the two
 embedding spaces are not comparable. Deleting a document removes its chunks.
 
-## 4. Test
+## 4. Tools
+
+JOSEPH can call a small, read-only tool set while answering:
+
+| Tool | What it does |
+| --- | --- |
+| `current_time` | Returns the current date and time for an IANA time zone. |
+| `calculate` | Evaluates basic arithmetic, including `sqrt`, `round`, `min`, `max`, `pi`, and `e`. |
+| `search_knowledge` | Searches the private knowledge base and returns cited excerpts. |
+
+Tools run inside the server process. They cannot write files, run shell
+commands, or contact external services. The agent loops at most
+`JOSEPH_MAX_TOOL_ROUNDS` times. If the provider or model does not support tool
+calls, JOSEPH falls back to a plain answer. Tool activity appears in the chat as
+a small `Tool · calculate` note. Set `JOSEPH_TOOLS_ENABLED=false` to turn the
+loop off.
+
+## 5. Test
 
 ```bash
 pip install -r requirements-dev.txt
@@ -108,7 +126,7 @@ pytest
 ruff check app tests
 ```
 
-The 40 tests run against a local OpenAI-compatible stub server that implements
+The 51 tests run against a local OpenAI-compatible stub server that implements
 both chat completions and embeddings, so they exercise the real HTTP client
 paths without calling Ollama or OpenAI. PDF extraction is tested with a
 generated PDF fixture.
@@ -199,6 +217,8 @@ retrieval are the next step for multi-user or bigger collections.
 | `JOSEPH_CHUNK_OVERLAP` | `200` | Overlap when a paragraph must be split |
 | `JOSEPH_MAX_DOCUMENT_BYTES` | `262144` | Maximum extracted text size |
 | `JOSEPH_MAX_UPLOAD_BYTES` | `2097152` | Maximum raw upload size |
+| `JOSEPH_TOOLS_ENABLED` | `true` | Enable the read-only tool loop |
+| `JOSEPH_MAX_TOOL_ROUNDS` | `3` | Maximum tool rounds before a final answer |
 | `JOSEPH_MAX_DOCUMENT_CHUNKS` | `400` | Maximum chunks per document |
 | `JOSEPH_RATE_LIMIT_PER_MINUTE` | `60` | Per-IP API budget; `0` disables it |
 | `JOSEPH_MAX_CONCURRENT_REQUESTS` | `16` | In-flight API requests before fast `503` |
@@ -230,8 +250,9 @@ put the OpenAI key in browser code, and never commit a populated `.env` file.
 - **Intelligent memory** — SQLite conversation memory, retention, document
   retrieval with saved citations, and PDF text extraction: done. OCR for
   scanned documents, PostgreSQL, and larger collections: next.
-- **Advanced intelligence** — agent orchestration, research, specialist agents,
-  and permissioned tool execution: planned.
+- **Advanced intelligence** — a bounded read-only tool loop with a clock,
+  calculator, and knowledge search: done. Web research, code execution, and
+  agent workflows: next.
 - **Personal voice** — speech input/output and an authorized voice profile: planned.
 - **Desktop and mobile** — the web interface is responsive; native apps,
   authentication, and synchronization: planned.

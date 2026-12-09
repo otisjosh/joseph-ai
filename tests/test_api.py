@@ -194,6 +194,7 @@ def test_stateless_chat_endpoint(client: TestClient) -> None:
         "model": "qwen2.5:14b",
         "sources": [],
         "warning": None,
+        "tools_used": [],
     }
 
 

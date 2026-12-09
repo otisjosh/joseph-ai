@@ -685,6 +685,15 @@ button { font: inherit; color: inherit; }
   color: var(--accent-deep);
 }
 
+.tool-note {
+  margin: 0 0 6px;
+  font-family: var(--mono);
+  font-size: 0.56rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
 .msg-foot {
   display: flex;
   align-items: center;
