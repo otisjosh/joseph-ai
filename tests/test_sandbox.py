@@ -91,7 +91,9 @@ def test_timeout_is_enforced(
     sandbox_settings.joseph_sandbox_timeout_seconds = 1
     output = sandbox.run("import time\ntime.sleep(10)", workspace)
     assert "timed out after 1 seconds" in output
-    assert "exit_code: 124" in output or "exit_code: 137" in output
+    assert any(
+        code in output for code in ("exit_code: 124", "exit_code: 137", "exit_code: -9")
+    )
 
 
 def test_output_is_truncated(
