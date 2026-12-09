@@ -29,12 +29,13 @@ class Settings(BaseSettings):
     joseph_chunk_chars: int = Field(default=1200, ge=200, le=8000)
     joseph_chunk_overlap: int = Field(default=200, ge=0, le=2000)
     joseph_max_document_bytes: int = Field(default=262144, ge=1024, le=5242880)
+    joseph_max_upload_bytes: int = Field(default=2097152, ge=1024, le=26214400)
     joseph_max_document_chunks: int = Field(default=400, ge=1, le=5000)
 
     # Request controls. A rate limit of 0 disables it.
     joseph_rate_limit_per_minute: int = Field(default=60, ge=0, le=10000)
     joseph_max_concurrent_requests: int = Field(default=16, ge=1, le=1000)
-    joseph_max_request_bytes: int = Field(default=524288, ge=1024, le=10485760)
+    joseph_max_request_bytes: int = Field(default=3145728, ge=1024, le=10485760)
     joseph_request_timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
     joseph_cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 

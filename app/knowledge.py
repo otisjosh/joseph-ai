@@ -8,7 +8,10 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
+
+from pypdf import PdfReader
 
 from app import providers
 from app.config import Settings
@@ -67,6 +70,23 @@ class Retrieval:
 
 def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
+
+
+def extract_text(name: str, data: bytes) -> str:
+    """Decode a text upload or extract the text layer of a PDF."""
+    if name.lower().endswith(".pdf"):
+        try:
+            reader = PdfReader(BytesIO(data))
+            text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
+        except Exception as exc:
+            raise ValueError("The PDF could not be read.") from exc
+        if not text.strip():
+            raise ValueError(
+                "The PDF has no extractable text. Scanned PDFs need OCR,"
+                " which is not supported yet."
+            )
+        return text
+    return data.decode("utf-8", errors="replace")
 
 
 def chunk_text(text: str, max_chars: int = 1200, overlap: int = 200) -> list[str]:

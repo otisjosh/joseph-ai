@@ -7,6 +7,7 @@ const state = {
   busy: false,
   uploading: false,
   documentMaxBytes: 262144,
+  uploadMaxBytes: 2097152,
   controller: null,
 };
 
@@ -163,6 +164,7 @@ async function loadDocuments() {
     const data = await api("/api/documents");
     state.documents = data.documents;
     if (data.max_bytes) state.documentMaxBytes = data.max_bytes;
+    if (data.upload_max_bytes) state.uploadMaxBytes = data.upload_max_bytes;
   } catch {
     state.documents = [];
   }
@@ -220,19 +222,15 @@ async function uploadDocuments(files) {
   let failed = 0;
 
   for (const file of files) {
-    if (file.size > state.documentMaxBytes) {
+    if (file.size > state.uploadMaxBytes) {
       failed += 1;
       el.knowledgeNote.textContent = `${file.name} is larger than the ${Math.round(
-        state.documentMaxBytes / 1024,
+        state.uploadMaxBytes / 1024,
       )} KB limit.`;
       continue;
     }
     try {
-      const text = await file.text();
-      await api("/api/documents", {
-        method: "POST",
-        body: JSON.stringify({ name: file.name, text, provider: state.provider }),
-      });
+      await uploadFile(file);
       added += 1;
     } catch (error) {
       failed += 1;
@@ -248,6 +246,21 @@ async function uploadDocuments(files) {
   } else if (failed > 0) {
     el.knowledgeNote.textContent = "No documents were added.";
   }
+}
+
+async function uploadFile(file) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("provider", state.provider);
+  const response = await fetch("/api/documents/upload", {
+    method: "POST",
+    body: form,
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.detail || `Upload failed (${response.status}).`);
+  }
+  return response.json();
 }
 
 async function deleteDocument(documentId, name) {
@@ -343,6 +356,7 @@ function renderConversation(conversation) {
   for (const message of conversation.messages) {
     addMessageElement(message.role, message.content, {
       model: message.model,
+      sources: message.sources || [],
       animate: false,
     });
   }
@@ -558,8 +572,12 @@ function addMessageElement(role, content, options = {}) {
   }
 
   article.append(label, body);
-  if (role === "assistant" && options.model && !options.streaming) {
-    addMessageFooter(article, content, options.model);
+  if (
+    role === "assistant" &&
+    !options.streaming &&
+    (options.model || (options.sources && options.sources.length > 0))
+  ) {
+    addMessageFooter(article, content, options.model, options.sources || []);
   }
   el.messages.append(article);
   if (options.animate !== false) scrollToBottom();

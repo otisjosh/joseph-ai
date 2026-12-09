@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS messages (
     content         TEXT NOT NULL,
     provider        TEXT,
     model           TEXT,
+    sources         TEXT,
     created_at      TEXT NOT NULL
 );
 
@@ -47,6 +49,7 @@ class Message:
     provider: str | None
     model: str | None
     created_at: str
+    sources: list[dict[str, object]] | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,12 @@ class ConversationStore:
         with self._connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(_SCHEMA)
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(messages)").fetchall()
+            }
+            if "sources" not in columns:
+                connection.execute("ALTER TABLE messages ADD COLUMN sources TEXT")
 
     def create(self, title: str | None = None, provider: str = "local") -> Conversation:
         conversation_id = uuid.uuid4().hex
@@ -156,8 +165,8 @@ class ConversationStore:
             if row is None:
                 return None
             message_rows = connection.execute(
-                "SELECT id, role, content, provider, model, created_at FROM messages"
-                " WHERE conversation_id = ? ORDER BY id",
+                "SELECT id, role, content, provider, model, sources, created_at"
+                " FROM messages WHERE conversation_id = ? ORDER BY id",
                 (conversation_id,),
             ).fetchall()
         return Conversation(
@@ -174,6 +183,7 @@ class ConversationStore:
                     provider=message["provider"],
                     model=message["model"],
                     created_at=message["created_at"],
+                    sources=_parse_sources(message["sources"]),
                 )
                 for message in message_rows
             ],
@@ -212,6 +222,7 @@ class ConversationStore:
         content: str,
         provider: str | None = None,
         model: str | None = None,
+        sources: list[dict[str, object]] | None = None,
     ) -> Message | None:
         now = utc_now()
         with self._connect() as connection:
@@ -221,9 +232,18 @@ class ConversationStore:
             if exists is None:
                 return None
             cursor = connection.execute(
-                "INSERT INTO messages (conversation_id, role, content, provider, model, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (conversation_id, role, content, provider, model, now),
+                "INSERT INTO messages"
+                " (conversation_id, role, content, provider, model, sources, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    conversation_id,
+                    role,
+                    content,
+                    provider,
+                    model,
+                    json.dumps(sources, ensure_ascii=False) if sources else None,
+                    now,
+                ),
             )
             message_id = cursor.lastrowid
             connection.execute(
@@ -249,6 +269,7 @@ class ConversationStore:
             provider=provider,
             model=model,
             created_at=now,
+            sources=sources,
         )
 
     def delete_message(self, message_id: int) -> bool:
@@ -281,6 +302,16 @@ class ConversationStore:
                 "DELETE FROM conversations WHERE updated_at < ?", (cutoff,)
             )
         return cursor.rowcount
+
+
+def _parse_sources(raw: str | None) -> list[dict[str, object]] | None:
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return None
+    return value if isinstance(value, list) else None
 
 
 def _derive_title(content: str) -> str:

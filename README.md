@@ -9,8 +9,9 @@ memory, and a private document knowledge base that stays on your machine.
 - A responsive web interface at `/` with an archive of saved conversations.
 - Streaming responses over server-sent events.
 - SQLite-backed conversation history with a configurable retention window.
-- A private knowledge base: add notes, transcripts, and reference files, then
-  get answers grounded in them with cited sources.
+- A private knowledge base: add notes, transcripts, PDFs, and reference files,
+  then get answers grounded in them with cited sources that persist with the
+  conversation.
 - User controls to delete one conversation, every conversation, or a document.
 - Request size limits, per-IP rate limiting, bounded concurrency, and request IDs.
 - Health and metadata endpoints, plus the original stateless `/api/chat` route.
@@ -70,10 +71,21 @@ curl -s -X POST http://127.0.0.1:8000/api/documents \
   -d '{"name":"orion-notes.md","text":"The Orion protocol uses quorum reads.","provider":"local"}'
 ```
 
-Text-like files are supported: `.txt`, `.md`, `.markdown`, `.csv`, `.json`,
-and `.log`. Uploads are capped at 256 KB by default, split into chunks of about
-1,200 characters, and embedded with the provider's embedding model. Each answer
-lists the documents that contributed context. PDFs and OCR are not supported yet.
+The sidebar accepts PDFs and text-like files: `.pdf`, `.txt`, `.md`,
+`.markdown`, `.csv`, `.json`, and `.log`. PDFs use their text layer; scanned
+PDFs need OCR, which is not supported yet. Uploads are capped at 2 MB by
+default, and extracted text is capped at 256 KB. Text is split into chunks of
+about 1,200 characters and embedded with the provider's embedding model. Each
+answer lists the documents that contributed context, and those citations are
+saved with the assistant message.
+
+The same upload is available over HTTP:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/documents/upload \
+  -F "file=@orion-notes.pdf" \
+  -F "provider=local"
+```
 
 Documents are scoped by embedding provider. A document added in local mode is
 not retrieved in cloud mode until it is added again there, because the two
@@ -87,9 +99,10 @@ pytest
 ruff check app tests
 ```
 
-The 34 tests run against a local OpenAI-compatible stub server that implements
+The 39 tests run against a local OpenAI-compatible stub server that implements
 both chat completions and embeddings, so they exercise the real HTTP client
-paths without calling Ollama or OpenAI.
+paths without calling Ollama or OpenAI. PDF extraction is tested with a
+generated PDF fixture.
 
 ## API
 
@@ -108,7 +121,8 @@ server's configured provider unless a request names one explicitly.
 | `POST` | `/api/conversations/{id}/messages` | Send a message, return the full reply |
 | `POST` | `/api/conversations/{id}/messages/stream` | Send a message, stream the reply |
 | `GET` | `/api/documents` | List knowledge documents |
-| `POST` | `/api/documents` | Add a document (`name`, `text`, `provider`) |
+| `POST` | `/api/documents` | Add a text document as JSON (`name`, `text`, `provider`) |
+| `POST` | `/api/documents/upload` | Add a PDF or text file as multipart form data (`file`, `provider`) |
 | `DELETE` | `/api/documents/{id}` | Delete one document |
 | `DELETE` | `/api/documents` | Delete every document |
 | `POST` | `/api/chat` | Stateless single-turn chat (no persistence) |
@@ -147,7 +161,7 @@ curl -s -N -X POST "http://127.0.0.1:8000/api/conversations/$CONVERSATION/messag
 - Documents are chunked, embedded, and stored beside conversations. On each
   turn the question is embedded, the top `JOSEPH_KNOWLEDGE_CHUNKS` matches above
   `JOSEPH_KNOWLEDGE_MIN_SCORE` are added to the system prompt, and their names
-  are reported as sources.
+  are reported as sources and stored with the assistant message.
 - If a provider call fails, the unanswered user message is removed so a retry
   does not create duplicates. If only knowledge search fails, the chat continues
   with a warning instead of blocking the reply.
@@ -174,11 +188,12 @@ retrieval are the next step for multi-user or bigger collections.
 | `JOSEPH_KNOWLEDGE_MIN_SCORE` | `0.25` | Minimum cosine similarity for a match |
 | `JOSEPH_CHUNK_CHARS` | `1200` | Target chunk size |
 | `JOSEPH_CHUNK_OVERLAP` | `200` | Overlap when a paragraph must be split |
-| `JOSEPH_MAX_DOCUMENT_BYTES` | `262144` | Maximum document size |
+| `JOSEPH_MAX_DOCUMENT_BYTES` | `262144` | Maximum extracted text size |
+| `JOSEPH_MAX_UPLOAD_BYTES` | `2097152` | Maximum raw upload size |
 | `JOSEPH_MAX_DOCUMENT_CHUNKS` | `400` | Maximum chunks per document |
 | `JOSEPH_RATE_LIMIT_PER_MINUTE` | `60` | Per-IP API budget; `0` disables it |
 | `JOSEPH_MAX_CONCURRENT_REQUESTS` | `16` | In-flight API requests before fast `503` |
-| `JOSEPH_MAX_REQUEST_BYTES` | `524288` | Maximum request body size |
+| `JOSEPH_MAX_REQUEST_BYTES` | `3145728` | Maximum request body size (above the 2 MB upload cap) |
 | `JOSEPH_REQUEST_TIMEOUT_SECONDS` | `120` | Provider timeout |
 | `JOSEPH_CORS_ORIGINS` | localhost:3000 | Comma-separated browser origins |
 
@@ -203,9 +218,9 @@ put the OpenAI key in browser code, and never commit a populated `.env` file.
 
 ## Roadmap
 
-- **Intelligent memory** — SQLite conversation memory, retention, and document
-  retrieval with citations: done. PostgreSQL, PDF/OCR ingestion, and larger
-  collections: next.
+- **Intelligent memory** — SQLite conversation memory, retention, document
+  retrieval with saved citations, and PDF text extraction: done. OCR for
+  scanned documents, PostgreSQL, and larger collections: next.
 - **Advanced intelligence** — agent orchestration, research, specialist agents,
   and permissioned tool execution: planned.
 - **Personal voice** — speech input/output and an authorized voice profile: planned.

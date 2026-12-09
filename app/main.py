@@ -5,9 +5,9 @@ import json
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,6 +20,7 @@ from app.instructions import JOSEPH_SYSTEM_PROMPT
 from app.knowledge import (
     Document,
     KnowledgeStore,
+    extract_text,
     ingest,
     retrieve,
 )
@@ -92,7 +93,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.3.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.4.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store
@@ -200,6 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "documents": [_document_dict(document) for document in knowledge.list()],
             "max_bytes": app_settings.joseph_max_document_bytes,
+            "upload_max_bytes": app_settings.joseph_max_upload_bytes,
         }
 
     @app.post("/api/documents", status_code=201)
@@ -217,6 +219,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             document = ingest(
                 knowledge, provider, app_settings, payload.name, payload.text
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except providers.ProviderNotConfigured as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except providers.ProviderFailure as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return _document_dict(document)
+
+    @app.post("/api/documents/upload", status_code=201)
+    def upload_document(
+        file: Annotated[UploadFile, File()],
+        provider: Annotated[Literal["local", "cloud"] | None, Form()] = None,
+    ) -> dict[str, object]:
+        data = file.file.read()
+        if len(data) > app_settings.joseph_max_upload_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    "The upload is larger than the"
+                    f" {app_settings.joseph_max_upload_bytes} byte limit."
+                ),
+            )
+        name = Path(file.filename or "document.txt").name
+        try:
+            text = extract_text(name, data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        size = len(text.encode("utf-8"))
+        if size > app_settings.joseph_max_document_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    "The extracted text is larger than the"
+                    f" {app_settings.joseph_max_document_bytes} byte limit."
+                ),
+            )
+        try:
+            document = ingest(
+                knowledge,
+                provider or app_settings.joseph_default_provider,
+                app_settings,
+                name,
+                text,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -270,6 +316,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             completion.content,
             provider=completion.provider,
             model=completion.model,
+            sources=retrieval.sources or None,
         )
         return ChatResponse(
             conversation_id=conversation.id,
@@ -336,7 +383,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return
 
             assistant_message = store.add_message(
-                conversation.id, "assistant", content, provider=provider, model=model
+                conversation.id,
+                "assistant",
+                content,
+                provider=provider,
+                model=model,
+                sources=retrieval.sources or None,
             )
             completed = True
             yield _sse(
@@ -445,6 +497,7 @@ def _message_dict(message: Message) -> dict[str, object]:
         "content": message.content,
         "provider": message.provider,
         "model": message.model,
+        "sources": message.sources or [],
         "created_at": message.created_at,
     }
 
