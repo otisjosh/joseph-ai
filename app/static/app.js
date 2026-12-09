@@ -1,0 +1,618 @@
+const state = {
+  conversations: [],
+  currentId: null,
+  provider: localStorage.getItem("joseph.provider") || "local",
+  meta: null,
+  busy: false,
+  controller: null,
+};
+
+const el = {
+  rail: document.getElementById("rail"),
+  scrim: document.getElementById("scrim"),
+  menu: document.getElementById("menu"),
+  conversations: document.getElementById("conversations"),
+  conversationTemplate: document.getElementById("conversation-template"),
+  count: document.getElementById("count"),
+  newChat: document.getElementById("new-chat"),
+  clearAll: document.getElementById("clear-all"),
+  statusDot: document.getElementById("status-dot"),
+  statusText: document.getElementById("status-text"),
+  retentionNote: document.getElementById("retention-note"),
+  modelChip: document.getElementById("model-chip"),
+  thread: document.getElementById("thread"),
+  empty: document.getElementById("empty"),
+  prompts: document.getElementById("prompts"),
+  messages: document.getElementById("messages"),
+  composer: document.getElementById("composer"),
+  input: document.getElementById("input"),
+  send: document.getElementById("send"),
+  charCount: document.getElementById("char-count"),
+  providerButtons: Array.from(document.querySelectorAll("[data-provider]")),
+};
+
+init();
+
+async function init() {
+  bindEvents();
+  try {
+    state.meta = await api("/api/meta");
+  } catch {
+    state.meta = null;
+  }
+  if (!["local", "cloud"].includes(state.provider)) state.provider = "local";
+  updateProviderUI();
+  await loadConversations();
+  if (state.conversations.length > 0) {
+    await openConversation(state.conversations[0].id, { scroll: false });
+  } else {
+    showEmpty();
+  }
+  el.input.focus();
+}
+
+function bindEvents() {
+  el.composer.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (state.busy) {
+      abortStream();
+      return;
+    }
+    send(el.input.value);
+  });
+
+  el.input.addEventListener("input", () => {
+    autosize();
+    const length = el.input.value.length;
+    el.charCount.textContent = length > 0 ? `${length.toLocaleString()} / 12,000` : "";
+  });
+
+  el.input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      el.composer.requestSubmit();
+    }
+  });
+
+  el.newChat.addEventListener("click", () => {
+    state.currentId = null;
+    el.messages.replaceChildren();
+    showEmpty();
+    closeRail();
+    renderConversations();
+    el.input.focus();
+  });
+
+  el.clearAll.addEventListener("click", async () => {
+    if (state.conversations.length === 0) return;
+    if (!window.confirm("Delete every saved conversation? This cannot be undone.")) return;
+    try {
+      await api("/api/conversations", { method: "DELETE" });
+      state.currentId = null;
+      el.messages.replaceChildren();
+      showEmpty();
+      await loadConversations();
+    } catch (error) {
+      addErrorMessage(error.message);
+    }
+  });
+
+  el.menu.addEventListener("click", () => {
+    const open = el.rail.classList.toggle("open");
+    el.scrim.hidden = !open;
+    el.menu.setAttribute("aria-expanded", String(open));
+  });
+
+  el.scrim.addEventListener("click", closeRail);
+
+  el.prompts.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    el.input.value = button.textContent;
+    autosize();
+    el.input.focus();
+  });
+
+  el.providerButtons.forEach((button) => {
+    button.addEventListener("click", () => setProvider(button.dataset.provider));
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeRail();
+  });
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.detail || `Request failed (${response.status}).`);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+async function loadConversations() {
+  try {
+    const data = await api("/api/conversations");
+    state.conversations = data.conversations;
+    el.count.textContent = String(state.conversations.length);
+    updateRetentionNote(data.retention_days);
+    renderConversations();
+  } catch (error) {
+    el.statusText.textContent = "Archive unavailable";
+    el.statusDot.className = "status-dot off";
+    console.error(error);
+  }
+}
+
+function updateRetentionNote(days) {
+  if (days === 0) {
+    el.retentionNote.textContent = "Kept on this machine until you delete them.";
+  } else {
+    el.retentionNote.textContent = `Expires after ${days} day${days === 1 ? "" : "s"} of inactivity.`;
+  }
+}
+
+function renderConversations() {
+  el.conversations.replaceChildren();
+  for (const conversation of state.conversations) {
+    const node = el.conversationTemplate.content.firstElementChild.cloneNode(true);
+    node.dataset.id = conversation.id;
+    node.querySelector(".conversation-title").textContent = conversation.title;
+    const count = conversation.message_count;
+    node.querySelector(".conversation-meta").textContent =
+      `${count} message${count === 1 ? "" : "s"} · ${relativeDate(conversation.updated_at)}`;
+    node.classList.toggle("active", conversation.id === state.currentId);
+    node.addEventListener("click", () => openConversation(conversation.id));
+
+    const remove = node.querySelector(".conversation-delete");
+    const deleteConversation = async (event) => {
+      event.stopPropagation();
+      if (!window.confirm(`Delete “${conversation.title}”?`)) return;
+      try {
+        await api(`/api/conversations/${conversation.id}`, { method: "DELETE" });
+        if (state.currentId === conversation.id) {
+          state.currentId = null;
+          el.messages.replaceChildren();
+          showEmpty();
+        }
+        await loadConversations();
+      } catch (error) {
+        addErrorMessage(error.message);
+      }
+    };
+    remove.addEventListener("click", deleteConversation);
+    remove.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") deleteConversation(event);
+    });
+
+    el.conversations.append(node);
+  }
+}
+
+async function openConversation(conversationId, options = {}) {
+  try {
+    const conversation = await api(`/api/conversations/${conversationId}`);
+    state.currentId = conversation.id;
+    renderConversation(conversation);
+    renderConversations();
+    closeRail();
+    if (options.scroll !== false) scrollToBottom();
+  } catch (error) {
+    addErrorMessage(error.message);
+  }
+}
+
+function renderConversation(conversation) {
+  el.messages.replaceChildren();
+  if (conversation.messages.length === 0) {
+    showEmpty();
+    return;
+  }
+  el.empty.hidden = true;
+  for (const message of conversation.messages) {
+    addMessageElement(message.role, message.content, {
+      model: message.model,
+      animate: false,
+    });
+  }
+  scrollToBottom();
+}
+
+function showEmpty() {
+  el.empty.hidden = false;
+  el.messages.replaceChildren();
+  el.input.focus();
+}
+
+function setProvider(provider) {
+  if (provider === "cloud" && state.meta && !state.meta.cloud_configured) return;
+  state.provider = provider;
+  localStorage.setItem("joseph.provider", provider);
+  updateProviderUI();
+}
+
+function updateProviderUI() {
+  el.providerButtons.forEach((button) => {
+    button.classList.toggle("active", button.dataset.provider === state.provider);
+    if (button.dataset.provider === "cloud" && state.meta) {
+      button.disabled = !state.meta.cloud_configured;
+      button.title = state.meta.cloud_configured
+        ? "Use the OpenAI API"
+        : "Add OPENAI_API_KEY to the server .env file to enable cloud mode";
+    }
+  });
+
+  const models = state.meta?.models || {};
+  const model = models[state.provider] || "—";
+  el.modelChip.textContent = `${state.provider === "local" ? "Ollama" : "OpenAI"} · ${model}`;
+
+  if (state.meta) {
+    el.statusDot.className = "status-dot ok";
+    el.statusText.textContent = `${state.provider === "local" ? "Local inference" : "Cloud inference"} ready`;
+  }
+}
+
+function setBusy(busy) {
+  state.busy = busy;
+  el.send.classList.toggle("stop", busy);
+  el.send.setAttribute("aria-label", busy ? "Stop generating" : "Send message");
+  el.input.disabled = busy;
+  if (!busy) el.input.focus();
+}
+
+function abortStream() {
+  if (state.controller) state.controller.abort();
+}
+
+async function send(rawText) {
+  const text = rawText.trim();
+  if (!text || state.busy) return;
+
+  let conversationId = state.currentId;
+  let userElement = null;
+  let assistantElement = null;
+
+  setBusy(true);
+  el.input.value = "";
+  autosize();
+  el.charCount.textContent = "";
+
+  try {
+    if (!conversationId) {
+      const conversation = await api("/api/conversations", {
+        method: "POST",
+        body: JSON.stringify({ provider: state.provider }),
+      });
+      conversationId = conversation.id;
+      state.currentId = conversation.id;
+    }
+
+    el.empty.hidden = true;
+    userElement = addMessageElement("user", text);
+    assistantElement = addMessageElement("assistant", "", { streaming: true });
+    const contentElement = assistantElement.querySelector(".content");
+    let content = "";
+    let streamError = null;
+    let doneInfo = null;
+
+    await consumeStream(
+      conversationId,
+      text,
+      (delta) => {
+        content += delta;
+        contentElement.innerHTML = renderMarkdown(content);
+        scrollToBottom();
+      },
+      (detail) => {
+        streamError = detail;
+      },
+      (info) => {
+        doneInfo = info;
+      },
+    );
+
+    assistantElement.classList.remove("streaming");
+    if (streamError) throw new Error(streamError);
+    if (!content) throw new Error("The AI provider returned an empty response.");
+
+    addMessageFooter(assistantElement, content, doneInfo?.model);
+    await loadConversations();
+    el.statusDot.className = "status-dot ok";
+    el.statusText.textContent = `${state.provider === "local" ? "Local inference" : "Cloud inference"} ready`;
+  } catch (error) {
+    if (error.name === "AbortError") {
+      userElement?.remove();
+      assistantElement?.remove();
+      el.input.value = text;
+      autosize();
+      el.input.focus();
+    } else {
+      userElement?.remove();
+      assistantElement?.remove();
+      addErrorMessage(error.message);
+      el.input.value = text;
+      autosize();
+      el.input.focus();
+    }
+  } finally {
+    state.controller = null;
+    setBusy(false);
+  }
+}
+
+async function consumeStream(conversationId, text, onDelta, onError, onDone) {
+  const controller = new AbortController();
+  state.controller = controller;
+
+  const response = await fetch(
+    `/api/conversations/${conversationId}/messages/stream`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text, provider: state.provider }),
+      signal: controller.signal,
+    },
+  );
+
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.detail || `Request failed (${response.status}).`);
+  }
+  if (!response.body) throw new Error("Streaming is not supported by this browser.");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let boundary;
+    while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      const event = parseEvent(block);
+      if (!event) continue;
+      if (event.event === "delta" || event.event === "message") {
+        onDelta(String(event.data.delta || ""));
+      } else if (event.event === "error") {
+        onError(event.data.detail || "The AI provider could not complete the request.");
+      } else if (event.event === "done") {
+        onDone(event.data);
+      }
+    }
+  }
+}
+
+function parseEvent(block) {
+  let event = "message";
+  const dataLines = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+  }
+  if (dataLines.length === 0) return null;
+  try {
+    return { event, data: JSON.parse(dataLines.join("\n")) };
+  } catch {
+    return null;
+  }
+}
+
+function addMessageElement(role, content, options = {}) {
+  const article = document.createElement("article");
+  article.className = `msg ${role}`;
+  if (options.streaming) article.classList.add("streaming");
+
+  const label = document.createElement("div");
+  label.className = "msg-label";
+  label.textContent = role === "user" ? "You" : "JOSEPH";
+
+  const body = document.createElement("div");
+  body.className = "content";
+  if (role === "assistant") {
+    body.innerHTML = renderMarkdown(content);
+  } else {
+    body.textContent = content;
+  }
+
+  article.append(label, body);
+  if (role === "assistant" && options.model && !options.streaming) {
+    addMessageFooter(article, content, options.model);
+  }
+  el.messages.append(article);
+  if (options.animate !== false) scrollToBottom();
+  return article;
+}
+
+function addMessageFooter(article, content, model) {
+  if (article.querySelector(".msg-foot")) return;
+  const foot = document.createElement("div");
+  foot.className = "msg-foot";
+
+  if (model) {
+    const badge = document.createElement("span");
+    badge.textContent = model;
+    foot.append(badge);
+  }
+
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "copy-btn";
+  copy.textContent = "Copy";
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      copy.textContent = "Copied";
+    } catch {
+      copy.textContent = "Copy failed";
+    }
+    window.setTimeout(() => (copy.textContent = "Copy"), 1600);
+  });
+
+  foot.append(copy);
+  article.append(foot);
+}
+
+function addErrorMessage(detail) {
+  const article = document.createElement("article");
+  article.className = "msg assistant error";
+  const label = document.createElement("div");
+  label.className = "msg-label";
+  label.textContent = "Notice";
+  const body = document.createElement("div");
+  body.className = "content";
+  body.textContent = detail;
+  article.append(label, body);
+  el.messages.append(article);
+  scrollToBottom();
+}
+
+function autosize() {
+  el.input.style.height = "auto";
+  el.input.style.height = `${Math.min(el.input.scrollHeight, 180)}px`;
+}
+
+function scrollToBottom() {
+  el.thread.scrollTop = el.thread.scrollHeight;
+}
+
+function closeRail() {
+  el.rail.classList.remove("open");
+  el.scrim.hidden = true;
+  el.menu.setAttribute("aria-expanded", "false");
+}
+
+function relativeDate(iso) {
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return "";
+  const seconds = Math.max(0, (Date.now() - then.getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`;
+  return then.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function escapeHtml(value) {
+  return value.replace(/[&<>"']/g, (character) => {
+    switch (character) {
+      case "&": return "&amp;";
+      case "<": return "&lt;";
+      case ">": return "&gt;";
+      case '"': return "&quot;";
+      default: return "&#39;";
+    }
+  });
+}
+
+function renderInline(value) {
+  return value
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
+    .replace(
+      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
+    );
+}
+
+function renderMarkdown(source) {
+  const escaped = escapeHtml(source);
+  const segments = escaped.split(/```/);
+  let html = "";
+
+  segments.forEach((segment, index) => {
+    if (index % 2 === 1) {
+      const newline = segment.indexOf("\n");
+      const language = newline === -1 ? "" : segment.slice(0, newline).trim();
+      const code = newline === -1 ? segment : segment.slice(newline + 1);
+      const attribute = language ? ` data-lang="${escapeHtml(language)}"` : "";
+      html += `<pre><code${attribute}>${code.replace(/\n$/, "")}</code></pre>`;
+    } else {
+      html += renderProse(segment);
+    }
+  });
+
+  return html;
+}
+
+function renderProse(text) {
+  const lines = text.split("\n");
+  let html = "";
+  let listType = null;
+  let paragraph = [];
+
+  const flushParagraph = () => {
+    if (paragraph.length === 0) return;
+    html += `<p>${renderInline(paragraph.join(" "))}</p>`;
+    paragraph = [];
+  };
+  const closeList = () => {
+    if (listType) {
+      html += `</${listType}>`;
+      listType = null;
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\s+$/, "");
+    if (!line.trim()) {
+      flushParagraph();
+      closeList();
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      flushParagraph();
+      closeList();
+      const level = heading[1].length;
+      html += `<h${level}>${renderInline(heading[2])}</h${level}>`;
+      continue;
+    }
+
+    if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+      flushParagraph();
+      closeList();
+      html += "<hr>";
+      continue;
+    }
+
+    const unordered = line.match(/^\s*[-*]\s+(.*)$/);
+    const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (unordered || ordered) {
+      flushParagraph();
+      const type = unordered ? "ul" : "ol";
+      if (listType !== type) {
+        closeList();
+        html += `<${type}>`;
+        listType = type;
+      }
+      html += `<li>${renderInline((unordered || ordered)[1])}</li>`;
+      continue;
+    }
+
+    const quote = line.match(/^\s*&gt;\s?(.*)$/);
+    if (quote) {
+      flushParagraph();
+      closeList();
+      html += `<blockquote>${renderInline(quote[1])}</blockquote>`;
+      continue;
+    }
+
+    closeList();
+    paragraph.push(line.trim());
+  }
+
+  flushParagraph();
+  closeList();
+  return html;
+}
