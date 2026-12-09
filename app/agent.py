@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from app import providers
 from app.config import Settings
-from app.tools import TOOL_SPECS, ToolContext, execute
+from app.tools import ToolContext, available_tool_specs, execute
 
 MAX_ROUNDS = 3
 
@@ -34,12 +34,13 @@ def complete(
         completion = providers.complete(provider, messages, settings)
         return completion.content, []
 
+    specs = available_tool_specs(settings)
     working: list[dict[str, object]] = list(messages)
     uses: list[ToolUse] = []
     for round_index in range(settings.joseph_max_tool_rounds):
         try:
             completion = providers.complete_with_tools(
-                provider, working, TOOL_SPECS, settings
+                provider, working, specs, settings
             )
         except providers.ProviderFailure:
             if round_index > 0:
@@ -71,12 +72,13 @@ def stream(
         yield from _stream_plain(provider, messages, settings)
         return
 
+    specs = available_tool_specs(settings)
     working: list[dict[str, object]] = list(messages)
     for round_index in range(settings.joseph_max_tool_rounds):
         calls: dict[int, dict[str, str]] = {}
         content_parts: list[str] = []
         try:
-            chunks = providers.open_stream(provider, working, settings, TOOL_SPECS)
+            chunks = providers.open_stream(provider, working, settings, specs)
         except providers.ProviderFailure:
             if round_index > 0:
                 raise

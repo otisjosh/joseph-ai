@@ -36,6 +36,15 @@ class Settings(BaseSettings):
     joseph_tools_enabled: bool = True
     joseph_max_tool_rounds: int = Field(default=3, ge=1, le=8)
 
+    # Web and academic search. Web search stays off until a provider is set.
+    joseph_search_provider: Literal["none", "tavily", "searxng"] = "none"
+    joseph_search_api_key: str = ""
+    joseph_search_base_url: str = ""
+    joseph_search_results: int = Field(default=4, ge=1, le=8)
+    joseph_search_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    joseph_academic_search_enabled: bool = False
+    joseph_academic_base_url: str = "https://api.semanticscholar.org"
+
     # Request controls. A rate limit of 0 disables it.
     joseph_rate_limit_per_minute: int = Field(default=60, ge=0, le=10000)
     joseph_max_concurrent_requests: int = Field(default=16, ge=1, le=1000)

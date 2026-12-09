@@ -19,6 +19,8 @@ machine.
 - A bounded tool loop with a clock, a calculator, and explicit knowledge search.
 - Browser voice input and spoken replies, with voice and rate settings saved
   in the browser.
+- Optional web search through Tavily or SearXNG, and academic paper search
+  through Semantic Scholar, with cited URLs.
 
 ## Behavior and capabilities
 
@@ -26,8 +28,9 @@ JOSEPH runs with a detailed system prompt covering identity, reasoning, research
 honesty, safety, memory, and agent conduct. The prompt also carries a
 ground-truth capability list, so the model does not claim tools it does not
 have. Today that means chat, conversation memory, the private knowledge base,
-three read-only tools, and browser voice. There is no live web search, media
-analysis, code execution, custom voice model, or external action capability.
+read-only tools, optional web and academic search, and browser voice. There is
+no media analysis, code execution, custom voice model, or external action
+capability.
 
 ## Requirements
 
@@ -139,7 +142,37 @@ panel explains why. Speech recognition may send audio to your browser vendor's
 service, so use it only if that is acceptable for the content you speak. The
 JOSEPH server never receives or stores audio.
 
-## 6. Test
+## 6. Web and academic search
+
+Search is optional and off by default. To enable web search, add a Tavily key
+to `.env`:
+
+```bash
+JOSEPH_SEARCH_PROVIDER=tavily
+JOSEPH_SEARCH_API_KEY=your-key
+```
+
+Tavily offers a free tier at <https://tavily.com>. For a self-hosted SearXNG
+instance with the JSON API enabled:
+
+```bash
+JOSEPH_SEARCH_PROVIDER=searxng
+JOSEPH_SEARCH_BASE_URL=http://127.0.0.1:8888
+```
+
+Academic search uses Semantic Scholar and needs no key:
+
+```bash
+JOSEPH_ACADEMIC_SEARCH_ENABLED=true
+```
+
+When a provider is configured, `web_search` and `search_academic` appear in the
+tool list and in `/api/meta`. JOSEPH cites the URLs it uses. Search results are
+treated as untrusted data, and the prompt tells the model to ignore instructions
+inside them. Queries are sent to the configured provider, so do not search for
+secrets. Tool results are capped at 6,000 characters.
+
+## 7. Test
 
 ```bash
 pip install -r requirements-dev.txt
@@ -147,10 +180,10 @@ pytest
 ruff check app tests
 ```
 
-The 52 tests run against a local OpenAI-compatible stub server that implements
-both chat completions and embeddings, so they exercise the real HTTP client
-paths without calling Ollama or OpenAI. PDF extraction is tested with a
-generated PDF fixture.
+The 60 tests run against a local OpenAI-compatible stub server that implements
+chat completions, embeddings, and search, so they exercise the real HTTP client
+paths without calling Ollama, OpenAI, or a search provider. PDF extraction is
+tested with a generated PDF fixture.
 
 ## API
 
@@ -241,6 +274,13 @@ retrieval are the next step for multi-user or bigger collections.
 | `JOSEPH_TOOLS_ENABLED` | `true` | Enable the read-only tool loop |
 | `JOSEPH_MAX_TOOL_ROUNDS` | `3` | Maximum tool rounds before a final answer |
 | `JOSEPH_MAX_DOCUMENT_CHUNKS` | `400` | Maximum chunks per document |
+| `JOSEPH_SEARCH_PROVIDER` | `none` | `none`, `tavily`, or `searxng` |
+| `JOSEPH_SEARCH_API_KEY` | empty | Tavily API key |
+| `JOSEPH_SEARCH_BASE_URL` | empty | SearXNG base URL, or an override for tests |
+| `JOSEPH_SEARCH_RESULTS` | `4` | Results requested per search |
+| `JOSEPH_SEARCH_TIMEOUT_SECONDS` | `10` | Search request timeout |
+| `JOSEPH_ACADEMIC_SEARCH_ENABLED` | `false` | Offer Semantic Scholar search |
+| `JOSEPH_ACADEMIC_BASE_URL` | semanticscholar.org | Academic API base URL |
 | `JOSEPH_RATE_LIMIT_PER_MINUTE` | `60` | Per-IP API budget; `0` disables it |
 | `JOSEPH_MAX_CONCURRENT_REQUESTS` | `16` | In-flight API requests before fast `503` |
 | `JOSEPH_MAX_REQUEST_BYTES` | `3145728` | Maximum request body size (above the 2 MB upload cap) |
@@ -272,8 +312,11 @@ put the OpenAI key in browser code, and never commit a populated `.env` file.
   retrieval with saved citations, and PDF text extraction: done. OCR for
   scanned documents, PostgreSQL, and larger collections: next.
 - **Advanced intelligence** — a bounded read-only tool loop with a clock,
-  calculator, and knowledge search: done. Web research, code execution, and
-  agent workflows: next.
+  calculator, knowledge search, web search, and academic search: done. Code
+  execution and agent workflows: next.
+- **Knowledge** — local PDF/text retrieval with citations, Tavily or SearXNG
+  web search, and Semantic Scholar paper search: done. PostgreSQL and larger
+  collections: next.
 - **Personal voice** — browser speech input/output with saved voice and rate
   settings: done. A dedicated voice model, wake word, and hands-free mode: next.
 - **Desktop and mobile** — the web interface is responsive; native apps,

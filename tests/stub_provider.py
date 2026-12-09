@@ -18,6 +18,10 @@ class StubProvider:
         self.fail_next = False
         self.fail_embeddings = False
         self.fail_tools = False
+        self.fail_search = False
+        self.fail_academic = False
+        self.search_requests = 0
+        self.academic_requests = 0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -37,6 +41,24 @@ class StubProvider:
                 if self.path == "/v1/embeddings":
                     self._embeddings(body)
                     return
+                if self.path == "/search":
+                    outer.search_requests += 1
+                    if outer.fail_search:
+                        self._json(503, {"error": "stub search failure"})
+                        return
+                    self._json(
+                        200,
+                        {
+                            "results": [
+                                {
+                                    "title": "Orion protocol reference",
+                                    "url": "https://example.com/orion",
+                                    "content": "Orion uses quorum reads to tolerate partitions.",
+                                }
+                            ]
+                        },
+                    )
+                    return
                 if self.path != "/v1/chat/completions":
                     self._json(404, {"error": {"message": "not found"}})
                     return
@@ -53,16 +75,30 @@ class StubProvider:
                 tool_messages = [
                     item for item in messages if item.get("role") == "tool"
                 ]
-                wants_tool = (
-                    bool(body.get("tools"))
-                    and not tool_messages
-                    and "calculate" in last_user.lower()
-                )
-                if wants_tool:
+                tool_names = {
+                    tool.get("function", {}).get("name")
+                    for tool in body.get("tools", [])
+                    if isinstance(tool, dict)
+                }
+                tool_call: tuple[str, str] | None = None
+                message = last_user.lower()
+                if not tool_messages and "search the web" in message:
+                    if "web_search" in tool_names:
+                        tool_call = ("web_search", '{"query": "Orion protocol"}')
+                elif not tool_messages and "academic" in message:
+                    if "search_academic" in tool_names:
+                        tool_call = ("search_academic", '{"query": "quorum reads"}')
+                elif (
+                    not tool_messages
+                    and "calculate" in message
+                    and "calculate" in tool_names
+                ):
+                    tool_call = ("calculate", '{"expression": "2 + 2"}')
+                if tool_call:
                     if body.get("stream"):
-                        self._tool_stream(body.get("model", "stub"))
+                        self._tool_stream(body.get("model", "stub"), *tool_call)
                     else:
-                        self._tool_completion(body.get("model", "stub"))
+                        self._tool_completion(body.get("model", "stub"), *tool_call)
                     return
 
                 if tool_messages:
@@ -74,7 +110,40 @@ class StubProvider:
                 else:
                     self._completion(content, body.get("model", "stub"))
 
-            def _tool_completion(self, model: str) -> None:
+            def do_GET(self) -> None:
+                if self.path.startswith("/graph/v1/paper/search"):
+                    outer.academic_requests += 1
+                    if outer.fail_academic:
+                        self._json(503, {"error": "stub academic failure"})
+                        return
+                    self._json(
+                        200,
+                        {
+                            "data": [
+                                {
+                                    "title": "Quorum Reads in Distributed Systems",
+                                    "authors": [{"name": "A. Researcher"}],
+                                    "year": 2024,
+                                    "url": "https://example.org/paper",
+                                    "abstract": (
+                                        "A study of quorum reads and partition"
+                                        " tolerance in replicated stores."
+                                    ),
+                                    "venue": "Journal of Distributed Systems",
+                                    "paperId": "abc123",
+                                }
+                            ]
+                        },
+                    )
+                    return
+                self._json(404, {"error": {"message": "not found"}})
+
+            def _tool_completion(
+                self,
+                model: str,
+                name: str = "calculate",
+                arguments: str = '{"expression": "2 + 2"}',
+            ) -> None:
                 self._json(
                     200,
                     {
@@ -93,8 +162,8 @@ class StubProvider:
                                             "id": "call_stub",
                                             "type": "function",
                                             "function": {
-                                                "name": "calculate",
-                                                "arguments": '{"expression": "2 + 2"}',
+                                                "name": name,
+                                                "arguments": arguments,
                                             },
                                         }
                                     ],
@@ -110,7 +179,14 @@ class StubProvider:
                     },
                 )
 
-            def _tool_stream(self, model: str) -> None:
+            def _tool_stream(
+                self,
+                model: str,
+                name: str = "calculate",
+                arguments: str = '{"expression": "2 + 2"}',
+            ) -> None:
+                cut = arguments.find(":") + 1
+                first, second = arguments[:cut], arguments[cut:]
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
@@ -135,8 +211,8 @@ class StubProvider:
                                             "id": "call_stub",
                                             "type": "function",
                                             "function": {
-                                                "name": "calculate",
-                                                "arguments": '{"expression":',
+                                                "name": name,
+                                                "arguments": first,
                                             },
                                         }
                                     ],
@@ -157,7 +233,7 @@ class StubProvider:
                                     "tool_calls": [
                                         {
                                             "index": 0,
-                                            "function": {"arguments": ' "2 + 2"}'},
+                                            "function": {"arguments": second},
                                         }
                                     ]
                                 },
@@ -286,6 +362,10 @@ class StubProvider:
     @property
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self._server.server_port}/v1"
+
+    @property
+    def root_url(self) -> str:
+        return f"http://127.0.0.1:{self._server.server_port}"
 
     def stop(self) -> None:
         self._server.shutdown()

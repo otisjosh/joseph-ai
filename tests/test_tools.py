@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.tools import TOOL_NAMES, ToolContext, execute
+from app.tools import ToolContext, available_tool_names, execute
 from tests.stub_provider import StubProvider
 
 
@@ -132,7 +132,7 @@ def test_tools_can_be_disabled(tmp_path: Path, stub: StubProvider) -> None:
 def test_meta_lists_tools(client: TestClient) -> None:
     tools = client.get("/api/meta").json()["tools"]
     assert tools["enabled"] is True
-    assert tools["names"] == TOOL_NAMES
+    assert tools["names"] == available_tool_names(client.app.state.settings)
 
 
 def test_meta_reports_voice(client: TestClient) -> None:

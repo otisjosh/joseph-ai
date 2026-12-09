@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from app import agent, providers
 from app.config import Settings
 from app.config import settings as default_settings
-from app.instructions import JOSEPH_SYSTEM_PROMPT
+from app.instructions import system_prompt
 from app.knowledge import (
     Document,
     KnowledgeStore,
@@ -32,7 +32,7 @@ from app.limits import (
     RequestSizeLimitMiddleware,
 )
 from app.memory import Conversation, ConversationStore, Message
-from app.tools import TOOL_NAMES, ToolContext
+from app.tools import ToolContext, available_tool_names
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_MESSAGE_CHARS = 12_000
@@ -96,7 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.7.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.8.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store
@@ -142,8 +142,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
             "tools": {
                 "enabled": app_settings.joseph_tools_enabled,
-                "names": TOOL_NAMES,
+                "names": available_tool_names(app_settings),
                 "max_rounds": app_settings.joseph_max_tool_rounds,
+            },
+            "search": {
+                "web_provider": app_settings.joseph_search_provider,
+                "web_enabled": "web_search" in available_tool_names(app_settings),
+                "academic_enabled": app_settings.joseph_academic_search_enabled,
             },
             "voice": {"input": "browser", "output": "browser"},
             "knowledge": {
@@ -306,6 +311,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             conversation,
             payload.message,
             app_settings.joseph_history_limit,
+            base_prompt=system_prompt(available_tool_names(app_settings)),
             knowledge_context=retrieval.context,
         )
         user_message = store.add_message(
@@ -359,6 +365,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             conversation,
             payload.message,
             app_settings.joseph_history_limit,
+            base_prompt=system_prompt(available_tool_names(app_settings)),
             knowledge_context=retrieval.context,
         )
         user_message = store.add_message(
@@ -439,11 +446,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def chat(payload: ChatRequest) -> StatelessChatResponse:
         provider = payload.provider or app_settings.joseph_default_provider
         retrieval = retrieve(knowledge, provider, payload.message, app_settings)
-        system_prompt = JOSEPH_SYSTEM_PROMPT
+        prompt = system_prompt(available_tool_names(app_settings))
         if retrieval.context:
-            system_prompt = f"{JOSEPH_SYSTEM_PROMPT}\n\n{retrieval.context}"
+            prompt = f"{prompt}\n\n{retrieval.context}"
         messages = [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": prompt},
             {"role": "user", "content": payload.message},
         ]
         try:
@@ -489,13 +496,14 @@ def _build_messages(
     conversation: Conversation,
     message: str,
     history_limit: int,
+    base_prompt: str,
     knowledge_context: str | None = None,
 ) -> list[dict[str, str]]:
     history = store.history(conversation.id, history_limit)
-    system_prompt = JOSEPH_SYSTEM_PROMPT
+    prompt = base_prompt
     if knowledge_context:
-        system_prompt = f"{JOSEPH_SYSTEM_PROMPT}\n\n{knowledge_context}"
-    messages = [{"role": "system", "content": system_prompt}]
+        prompt = f"{base_prompt}\n\n{knowledge_context}"
+    messages = [{"role": "system", "content": prompt}]
     messages.extend({"role": item.role, "content": item.content} for item in history)
     messages.append({"role": "user", "content": message})
     return messages
