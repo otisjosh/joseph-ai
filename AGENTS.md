@@ -8,7 +8,7 @@ setup and configuration live in `README.md`.
 - Install: `pip install -r requirements-dev.txt`
 - Test: `pytest`
 - Lint and format: `ruff check app tests`, `ruff format app tests`
-- Check the frontend: `node --check app/static/app.js`
+- Check the frontend: `for file in app/static/*.js; do node --check "$file"; done`
 - Run: `uvicorn app.main:app --reload --port 8000`
 
 Three PostgreSQL tests skip unless `JOSEPH_TEST_DATABASE_URL` points at a
@@ -28,7 +28,10 @@ unless `bubblewrap` works or Docker can reach the configured image; install
 - `app/main.py` — routes, app factory, startup, and the static UI mount.
 - `app/agent.py` — bounded tool loop for streaming and non-streaming chat.
 - `app/providers.py` — OpenAI-compatible client for Ollama and OpenAI.
-- `app/memory.py` — conversations and messages.
+- `app/memory.py` — conversations and messages, scoped by browser owner.
+- `app/preferences.py` — persisted memory policy (history depth, retention).
+- `app/session.py` — anonymous `joseph_session` cookie and owner assignment.
+- `app/access.py` — optional shared access-code gate and login/logout routes.
 - `app/knowledge.py` — chunking, embeddings, retrieval, PDF extraction, and OCR.
 - `app/db.py` — SQLite/PostgreSQL adapter; translates `?` placeholders for
   PostgreSQL and exposes `insert_id` for inserts.
@@ -68,4 +71,13 @@ unless `bubblewrap` works or Docker can reach the configured image; install
   dropped capabilities, and resource limits.
 - Approved integrations are allowlists, not open proxies. Validate method and
   path, do not follow redirects, cap responses, and keep tokens server-side.
-- The frontend is framework-free and lives in `app/static/`.
+- The frontend is framework-free and lives in `app/static/`. It includes the
+  workspace shell, login page, download/install page, PWA manifest, service
+  worker, and icons. Keep the service worker network-first for app JS/CSS so a
+  deploy does not leave stale UI.
+- Every conversation and document API must use `_owner(request)` and pass it to
+  storage. Do not add an owner-less conversation path.
+- Keep `/health`, `/login`, `/download`, the manifest, the service worker, and
+  `/static/` public in `app/access.py`; all other routes go through the gate.
+- Admin routes must call `_require_admin`; prefer a configured
+  `JOSEPH_ADMIN_TOKEN` over localhost-only access for hosted instances.

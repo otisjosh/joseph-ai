@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Get JOSEPH — Universal AI Assistant</title>
+  <meta name="description" content="Use JOSEPH in your browser or install it as an app on desktop, Android, iPhone, and iPad.">
+  <meta name="theme-color" content="#f5f0e6">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="download-body">
+  <div class="grain" aria-hidden="true"></div>
+  <header class="download-header">
+    <a class="brand" href="/">
+      <span class="mark" aria-hidden="true">J</span>
+      <span class="brand-text"><h1>JOSEPH</h1><p>Universal assistant</p></span>
+    </a>
+    <a class="ghost-button" href="/">Open JOSEPH</a>
+  </header>
+
+  <main class="download-shell">
+    <p class="eyebrow">Take it with you</p>
+    <h1>One workspace.<br><em>Every screen.</em></h1>
+    <p class="lede">JOSEPH runs in your browser today. Install it for a focused, full-screen workspace on desktop, Android, iPhone, and iPad — no app store required.</p>
+
+    <div class="download-grid">
+      <section class="panel download-panel">
+        <div class="panel-heading"><span class="eyebrow">Fastest</span><h2>Use it now</h2></div>
+        <p>Open the workspace in any modern browser. Your conversations stay scoped to this browser.</p>
+        <a class="primary-button" href="/">Open JOSEPH</a>
+      </section>
+
+      <section class="panel download-panel">
+        <div class="panel-heading"><span class="eyebrow">Recommended</span><h2>Install the app</h2></div>
+        <p>Install JOSEPH as a Progressive Web App. It opens in its own window and works with your existing access code.</p>
+        <button class="primary-button" id="install-app" type="button">Install app</button>
+        <p class="hint" id="install-note">If your browser does not show an install prompt, use the browser menu and choose “Install app” or “Add to Home Screen”.</p>
+      </section>
+
+      <section class="panel download-panel">
+        <div class="panel-heading"><span class="eyebrow">Share</span><h2>Send the link</h2></div>
+        <p>Share this workspace with someone you trust. If the instance has an access code, they will need it too.</p>
+        <div class="share-row">
+          <input id="share-url" type="text" readonly aria-label="Shareable link">
+          <button class="secondary-button" id="copy-link" type="button">Copy</button>
+        </div>
+        <p class="hint" id="share-note"></p>
+      </section>
+
+      <section class="panel download-panel">
+        <div class="panel-heading"><span class="eyebrow">Self-host</span><h2>Run your own</h2></div>
+        <p>The source is open. Run JOSEPH on your machine or a private server with your own model and storage.</p>
+        <a class="ghost-button" href="https://github.com/otisjosh/joseph-ai" target="_blank" rel="noopener noreferrer">View source</a>
+      </section>
+    </div>
+
+    <section class="download-steps">
+      <h2>Install in three steps</h2>
+      <ol>
+        <li><strong>Desktop:</strong> open the browser menu and choose “Install JOSEPH” or the install icon in the address bar.</li>
+        <li><strong>Android:</strong> open the browser menu and choose “Install app” or “Add to Home screen”.</li>
+        <li><strong>iPhone or iPad:</strong> tap Share, then “Add to Home Screen”.</li>
+      </ol>
+      <p class="hint">The installed app uses the same private workspace and the same access code as the browser.</p>
+    </section>
+
+    <p class="download-foot">Private by default · Memory you control · Built for desktop, web, and mobile</p>
+  </main>
+  <script src="/static/download.js" defer></script>
+</body>
+</html>

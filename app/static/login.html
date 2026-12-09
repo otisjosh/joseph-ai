@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JOSEPH — Access</title>
+  <meta name="theme-color" content="#f5f0e6">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="login-body">
+  <div class="grain" aria-hidden="true"></div>
+  <main class="login-shell">
+    <section class="login-card">
+      <div class="brand login-brand">
+        <span class="mark" aria-hidden="true">J</span>
+        <div class="brand-text">
+          <h1>JOSEPH</h1>
+          <p>Universal assistant</p>
+        </div>
+      </div>
+      <p class="eyebrow">Private workspace</p>
+      <h2>Enter the access code.</h2>
+      <p class="lede">This JOSEPH instance is shared by invitation. The code keeps the workspace private; your conversations are still scoped to this browser.</p>
+      <form id="login-form" class="login-form">
+        <label class="field-label" for="access-code">Access code</label>
+        <input id="access-code" name="password" type="password" autocomplete="current-password" autofocus required maxlength="200">
+        <button class="primary-button" type="submit">Open JOSEPH</button>
+        <p class="hint" id="login-note" aria-live="polite"></p>
+      </form>
+      <p class="login-foot">Private by default · Memory you control</p>
+    </section>
+  </main>
+  <script src="/static/login.js" defer></script>
+</body>
+</html>

@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     id          TEXT PRIMARY KEY,
     title       TEXT NOT NULL,
     provider    TEXT NOT NULL,
+    owner       TEXT NOT NULL DEFAULT 'local',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
@@ -38,6 +39,7 @@ _POSTGRES_SCHEMA = _SCHEMA.replace(
 
 _DEFAULT_TITLE = "New conversation"
 _TITLE_LIMIT = 64
+_OWNER_LIMIT = 80
 
 
 def utc_now() -> str:
@@ -80,7 +82,8 @@ class ConversationStore:
     """Conversation history with bounded retention on SQLite or PostgreSQL.
 
     Each operation uses its own connection so the store is safe to call from the
-    thread pool that FastAPI uses for synchronous endpoints.
+    thread pool that FastAPI uses for synchronous endpoints. The owner field
+    scopes browser sessions apart; pass ``owner=None`` for admin views.
     """
 
     def __init__(self, target: Database | str | Path) -> None:
@@ -103,25 +106,49 @@ class ConversationStore:
             if not self.db.is_postgres:
                 connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(schema)
-            if not self.db.is_postgres:
+            if self.db.is_postgres:
+                connection.execute(
+                    "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS"
+                    " owner TEXT NOT NULL DEFAULT 'local'"
+                )
+            else:
                 columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(conversations)"
+                    ).fetchall()
+                }
+                if "owner" not in columns:
+                    connection.execute(
+                        "ALTER TABLE conversations ADD COLUMN"
+                        " owner TEXT NOT NULL DEFAULT 'local'"
+                    )
+                message_columns = {
                     row["name"]
                     for row in connection.execute(
                         "PRAGMA table_info(messages)"
                     ).fetchall()
                 }
-                if "sources" not in columns:
+                if "sources" not in message_columns:
                     connection.execute("ALTER TABLE messages ADD COLUMN sources TEXT")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_conversations_owner"
+                " ON conversations (owner, updated_at)"
+            )
 
-    def create(self, title: str | None = None, provider: str = "local") -> Conversation:
+    def create(
+        self, title: str | None = None, provider: str = "local", owner: str = "local"
+    ) -> Conversation:
         conversation_id = uuid.uuid4().hex
         now = utc_now()
         clean_title = (title or "").strip()[:_TITLE_LIMIT] or _DEFAULT_TITLE
+        clean_owner = (owner or "local")[:_OWNER_LIMIT]
         with self.db.connect() as connection:
             connection.execute(
-                "INSERT INTO conversations (id, title, provider, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (conversation_id, clean_title, provider, now, now),
+                "INSERT INTO conversations"
+                " (id, title, provider, owner, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (conversation_id, clean_title, provider, clean_owner, now, now),
             )
         return Conversation(
             id=conversation_id,
@@ -132,20 +159,29 @@ class ConversationStore:
             messages=[],
         )
 
-    def list(self, limit: int = 50) -> list[ConversationSummary]:
+    def list(self, limit: int = 50, owner: str = "local") -> list[ConversationSummary]:
+        return self._list(limit, owner)
+
+    def list_all(self, limit: int = 50) -> list[ConversationSummary]:
+        return self._list(limit, None)
+
+    def _list(self, limit: int, owner: str | None) -> list[ConversationSummary]:
+        where = "WHERE c.owner = ?" if owner is not None else ""
+        params: tuple[object, ...] = (owner, limit) if owner is not None else (limit,)
         with self.db.connect() as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT c.id, c.title, c.provider, c.created_at, c.updated_at,
                        COUNT(m.id) AS message_count,
                        MAX(m.created_at) AS last_message_at
                 FROM conversations c
                 LEFT JOIN messages m ON m.conversation_id = c.id
+                {where}
                 GROUP BY c.id
                 ORDER BY c.updated_at DESC, c.created_at DESC
                 LIMIT ?
                 """,
-                (limit,),
+                params,
             ).fetchall()
         return [
             ConversationSummary(
@@ -160,11 +196,12 @@ class ConversationStore:
             for row in rows
         ]
 
-    def get(self, conversation_id: str) -> Conversation | None:
+    def get(self, conversation_id: str, owner: str = "local") -> Conversation | None:
         with self.db.connect() as connection:
             row = connection.execute(
-                "SELECT id, title, provider, created_at, updated_at FROM conversations WHERE id = ?",
-                (conversation_id,),
+                "SELECT id, title, provider, created_at, updated_at"
+                " FROM conversations WHERE id = ? AND owner = ?",
+                (conversation_id, owner),
             ).fetchone()
             if row is None:
                 return None
@@ -193,19 +230,23 @@ class ConversationStore:
             ],
         )
 
-    def history(self, conversation_id: str, limit: int) -> list[Message]:
+    def history(
+        self, conversation_id: str, limit: int, owner: str = "local"
+    ) -> list[Message]:
         with self.db.connect() as connection:
             rows = connection.execute(
                 """
                 SELECT * FROM (
-                    SELECT id, role, content, provider, model, created_at
-                    FROM messages
-                    WHERE conversation_id = ?
-                    ORDER BY id DESC
+                    SELECT m.id, m.role, m.content, m.provider, m.model,
+                           m.created_at
+                    FROM messages m
+                    JOIN conversations c ON c.id = m.conversation_id
+                    WHERE m.conversation_id = ? AND c.owner = ?
+                    ORDER BY m.id DESC
                     LIMIT ?
                 ) AS recent ORDER BY id ASC
                 """,
-                (conversation_id, limit),
+                (conversation_id, owner, limit),
             ).fetchall()
         return [
             Message(
@@ -227,11 +268,13 @@ class ConversationStore:
         provider: str | None = None,
         model: str | None = None,
         sources: list[dict[str, object]] | None = None,
+        owner: str = "local",
     ) -> Message | None:
         now = utc_now()
         with self.db.connect() as connection:
             exists = connection.execute(
-                "SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)
+                "SELECT 1 FROM conversations WHERE id = ? AND owner = ?",
+                (conversation_id, owner),
             ).fetchone()
             if exists is None:
                 return None
@@ -250,17 +293,18 @@ class ConversationStore:
                 ),
             )
             connection.execute(
-                "UPDATE conversations SET updated_at = ? WHERE id = ?",
-                (now, conversation_id),
+                "UPDATE conversations SET updated_at = ? WHERE id = ? AND owner = ?",
+                (now, conversation_id, owner),
             )
             if role == "user":
                 connection.execute(
                     "UPDATE conversations SET title = ?"
-                    " WHERE id = ? AND title = ? AND (SELECT COUNT(*) FROM messages"
-                    " WHERE conversation_id = ?) = 1",
+                    " WHERE id = ? AND owner = ? AND title = ? AND"
+                    " (SELECT COUNT(*) FROM messages WHERE conversation_id = ?) = 1",
                     (
                         _derive_title(content),
                         conversation_id,
+                        owner,
                         _DEFAULT_TITLE,
                         conversation_id,
                     ),
@@ -282,14 +326,22 @@ class ConversationStore:
             )
         return cursor.rowcount > 0
 
-    def delete(self, conversation_id: str) -> bool:
+    def delete(self, conversation_id: str, owner: str = "local") -> bool:
         with self.db.connect() as connection:
             cursor = connection.execute(
-                "DELETE FROM conversations WHERE id = ?", (conversation_id,)
+                "DELETE FROM conversations WHERE id = ? AND owner = ?",
+                (conversation_id, owner),
             )
         return cursor.rowcount > 0
 
-    def clear(self) -> int:
+    def clear(self, owner: str = "local") -> int:
+        with self.db.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM conversations WHERE owner = ?", (owner,)
+            )
+        return cursor.rowcount
+
+    def clear_all(self) -> int:
         with self.db.connect() as connection:
             cursor = connection.execute("DELETE FROM conversations")
         return cursor.rowcount
@@ -305,6 +357,46 @@ class ConversationStore:
                 "DELETE FROM conversations WHERE updated_at < ?", (cutoff,)
             )
         return cursor.rowcount
+
+    def stats(self, owner: str | None = None) -> dict[str, object]:
+        if owner is None:
+            with self.db.connect() as connection:
+                row = connection.execute(
+                    """
+                    SELECT COUNT(*) AS conversations,
+                           (SELECT COUNT(*) FROM messages) AS messages,
+                           (SELECT COALESCE(SUM(LENGTH(content)), 0)
+                              FROM messages) AS message_chars,
+                           MIN(created_at) AS oldest,
+                           MAX(updated_at) AS newest
+                    FROM conversations
+                    """
+                ).fetchone()
+        else:
+            with self.db.connect() as connection:
+                row = connection.execute(
+                    """
+                    SELECT COUNT(*) AS conversations,
+                           (SELECT COUNT(*) FROM messages m
+                              JOIN conversations c2 ON c2.id = m.conversation_id
+                              WHERE c2.owner = ?) AS messages,
+                           (SELECT COALESCE(SUM(LENGTH(m.content)), 0)
+                              FROM messages m
+                              JOIN conversations c2 ON c2.id = m.conversation_id
+                              WHERE c2.owner = ?) AS message_chars,
+                           MIN(created_at) AS oldest,
+                           MAX(updated_at) AS newest
+                    FROM conversations WHERE owner = ?
+                    """,
+                    (owner, owner, owner),
+                ).fetchone()
+        return {
+            "conversations": int(row["conversations"] or 0),
+            "messages": int(row["messages"] or 0),
+            "message_chars": int(row["message_chars"] or 0),
+            "oldest": row["oldest"],
+            "newest": row["newest"],
+        }
 
 
 def _parse_sources(raw: str | None) -> list[dict[str, object]] | None:

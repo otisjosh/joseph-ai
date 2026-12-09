@@ -7,7 +7,12 @@ machine.
 ## What works today
 
 - Chat against a local Ollama model or the OpenAI API, chosen per request.
-- A responsive web interface at `/` with an archive of saved conversations.
+- A complete workspace at `/` with conversation, voice, memory, and admin views.
+- Anonymous per-browser sessions, an optional shared access code, and a
+  token-protected admin dashboard.
+- Memory controls for history depth and retention, stored with the workspace.
+- An installable Progressive Web App, plus a shareable `/download` page with
+  desktop, Android, iPhone, and iPad install instructions.
 - Streaming responses over server-sent events.
 - Conversation history in SQLite or PostgreSQL, with a configurable retention
   window.
@@ -84,8 +89,30 @@ server only and is never sent to the browser.
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8000/> for the chat interface, or
-<http://127.0.0.1:8000/docs> for the interactive API documentation.
+Open <http://127.0.0.1:8000/> for the workspace, or
+<http://127.0.0.1:8000/docs> for the interactive API documentation. The
+download and install page lives at <http://127.0.0.1:8000/download>.
+
+### Share it safely
+
+Set these values before exposing the app beyond localhost:
+
+```bash
+JOSEPH_PUBLIC_URL=https://your-host.example.com
+JOSEPH_ACCESS_PASSWORD=choose-a-long-shared-code
+JOSEPH_ADMIN_TOKEN=choose-a-long-random-token
+```
+
+The access code is checked at `/login`; browsers that pass it get an HttpOnly
+cookie for 30 days. The admin dashboard uses `JOSEPH_ADMIN_TOKEN` and is opened
+from **Admin** in the workspace. Without an admin token, admin access is limited
+to requests from localhost. The Share button and the `/download` page use
+`JOSEPH_PUBLIC_URL` when it is set.
+
+Conversations are scoped to an anonymous `joseph_session` cookie. Clearing
+cookies starts a new workspace; deleting a conversation or all conversations
+removes its messages from storage. The access code is a shared gate, not
+per-user authentication.
 
 The first run creates `data/joseph.db`. Conversations and document chunks live
 there; add `data/` to your backups if you want to keep them.
@@ -456,7 +483,10 @@ budgets.
 
 This is still a development starter. Before exposing it to a network:
 
-- Add user authentication and per-user data isolation.
+- Set `JOSEPH_ACCESS_PASSWORD` and a strong `JOSEPH_ADMIN_TOKEN`; terminate HTTPS
+  in front of the app.
+- The access code is a shared gate. Add real user accounts and stronger
+  per-user isolation before handling sensitive data for multiple people.
 - OCR and embedding are CPU-bound. The upload caps and OCR page limit bound one
   request, but a shared deployment still needs request timeouts and worker
   isolation.
@@ -505,6 +535,7 @@ environment variables for tokens, and review `integrations.json` before use.
   done. A dedicated vector index for very large collections: next.
 - **Personal voice** — browser speech input/output with saved voice and rate
   settings: done. A dedicated voice model, wake word, and hands-free mode: next.
-- **Desktop and mobile** — the web interface is responsive; native apps,
-  authentication, and synchronization: planned.
+- **Desktop and mobile** — the web interface is responsive and installable as a
+  Progressive Web App on desktop, Android, iPhone, and iPad, with a shareable
+  download page: done. Native wrappers and account synchronization: next.
 - **Production deployment** — monitoring, backups, and hardened operations: planned.

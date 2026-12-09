@@ -7,6 +7,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "JOSEPH"
+    joseph_public_url: str = ""
+    joseph_access_password: str = ""
+    joseph_admin_token: str = ""
     joseph_default_provider: Literal["local", "cloud"] = "local"
     openai_api_key: str | None = None
     openai_model: str = "gpt-4.1-mini"

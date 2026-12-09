@@ -1,19 +1,29 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import os
+import platform
+import shutil
+import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import agent, providers, research
+from app.access import (
+    ACCESS_COOKIE,
+    AccessGateMiddleware,
+    access_cookie_value,
+)
 from app.config import Settings
 from app.config import settings as default_settings
 from app.db import Database
@@ -34,10 +44,12 @@ from app.limits import (
     RequestSizeLimitMiddleware,
 )
 from app.memory import Conversation, ConversationStore, Message
+from app.preferences import PreferenceStore
 from app.sandbox import Sandbox
 from app.search import web_search_ready
+from app.session import SessionMiddleware
 from app.tools import ToolContext, available_tool_names
-from app.workspace import Workspace
+from app.workspace import Workspace, WorkspaceError
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_MESSAGE_CHARS = 12_000
@@ -58,6 +70,15 @@ class DocumentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1)
     provider: Literal["local", "cloud"] | None = None
+
+
+class LoginRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+
+
+class MemoryUpdate(BaseModel):
+    history_limit: int | None = Field(default=None, ge=1, le=100)
+    retention_days: int | None = Field(default=None, ge=0, le=3650)
 
 
 class ChatResponse(BaseModel):
@@ -88,7 +109,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     store = ConversationStore(database)
     store.initialize()
-    store.purge_expired(app_settings.joseph_retention_days)
+    preferences = PreferenceStore(database)
+    preferences.initialize()
+    startup_memory = preferences.memory(app_settings)
+    store.purge_expired(startup_memory.retention_days)
     knowledge = KnowledgeStore(database)
     knowledge.initialize()
     workspace = Workspace(
@@ -103,10 +127,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        await asyncio.to_thread(store.purge_expired, app_settings.joseph_retention_days)
-        purge_task = asyncio.create_task(
-            _purge_loop(store, app_settings.joseph_retention_days)
-        )
+        memory = await asyncio.to_thread(preferences.memory, app_settings)
+        await asyncio.to_thread(store.purge_expired, memory.retention_days)
+        purge_task = asyncio.create_task(_purge_loop(store, preferences, app_settings))
         try:
             yield
         finally:
@@ -115,10 +138,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await purge_task
 
     app = FastAPI(
-        title=f"{app_settings.app_name} AI", version="0.12.0", lifespan=lifespan
+        title=f"{app_settings.app_name} AI", version="0.14.0", lifespan=lifespan
     )
     app.state.settings = app_settings
     app.state.store = store
+    app.state.preferences = preferences
+    app.state.started_at = time.monotonic()
     app.state.knowledge = knowledge
     app.state.workspace = workspace
     app.state.sandbox = sandbox
@@ -139,8 +164,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=app_settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Admin-Token"],
+    )
+    app.add_middleware(SessionMiddleware)
+    app.add_middleware(
+        AccessGateMiddleware, password=app_settings.joseph_access_password
     )
 
     if STATIC_DIR.is_dir():
@@ -152,13 +181,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/meta")
     def meta() -> dict[str, object]:
+        memory = preferences.memory(app_settings)
         return {
             "app_name": app_settings.app_name,
+            "app_version": app.version,
+            "public_url": app_settings.joseph_public_url,
             "storage": "postgresql" if database.is_postgres else "sqlite",
             "default_provider": app_settings.joseph_default_provider,
             "cloud_configured": bool(app_settings.openai_api_key),
-            "retention_days": app_settings.joseph_retention_days,
-            "history_limit": app_settings.joseph_history_limit,
+            "retention_days": memory.retention_days,
+            "history_limit": memory.history_limit,
+            "access": {
+                "required": bool(app_settings.joseph_access_password),
+            },
+            "admin": {
+                "configured": bool(app_settings.joseph_admin_token),
+                "local_only": not bool(app_settings.joseph_admin_token),
+            },
+            "install": {
+                "manifest": "/manifest.webmanifest",
+                "service_worker": "/sw.js",
+            },
             "models": {
                 "local": app_settings.ollama_model,
                 "cloud": app_settings.openai_model,
@@ -209,43 +252,95 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return FileResponse(index_file)
 
+    @app.get("/login", include_in_schema=False)
+    def login_page() -> FileResponse:
+        login_file = STATIC_DIR / "login.html"
+        if not login_file.is_file():
+            return RedirectResponse("/")
+        return FileResponse(login_file)
+
+    @app.get("/download", include_in_schema=False)
+    def download_page() -> FileResponse:
+        path = STATIC_DIR / "download.html"
+        if not path.is_file():
+            return RedirectResponse("/")
+        return FileResponse(path)
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest() -> FileResponse:
+        path = STATIC_DIR / "manifest.webmanifest"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Manifest not found.")
+        return FileResponse(path, media_type="application/manifest+json")
+
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker() -> FileResponse:
+        path = STATIC_DIR / "sw.js"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Service worker not found.")
+        return FileResponse(
+            path,
+            media_type="application/javascript",
+            headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+        )
+
+    @app.post("/api/login")
+    def login(payload: LoginRequest, request: Request, response: Response) -> dict:
+        password = app_settings.joseph_access_password
+        if password and not hmac.compare_digest(payload.password, password):
+            raise HTTPException(
+                status_code=401, detail="That access code is not valid."
+            )
+        if password:
+            response.set_cookie(
+                ACCESS_COOKIE,
+                access_cookie_value(password),
+                max_age=30 * 24 * 60 * 60,
+                httponly=True,
+                samesite="lax",
+                secure=request.url.scheme == "https",
+            )
+        return {"ok": True}
+
+    @app.post("/api/logout")
+    def logout(response: Response) -> dict:
+        response.delete_cookie(ACCESS_COOKIE)
+        return {"ok": True}
+
     @app.get("/api/conversations")
-    def list_conversations() -> dict[str, object]:
+    def list_conversations(request: Request) -> dict[str, object]:
+        owner = _owner(request)
+        memory = preferences.memory(app_settings)
         return {
             "conversations": [
-                {
-                    "id": summary.id,
-                    "title": summary.title,
-                    "provider": summary.provider,
-                    "created_at": summary.created_at,
-                    "updated_at": summary.updated_at,
-                    "message_count": summary.message_count,
-                    "last_message_at": summary.last_message_at,
-                }
-                for summary in store.list()
+                _summary_dict(summary) for summary in store.list(owner=owner)
             ],
-            "retention_days": app_settings.joseph_retention_days,
+            "retention_days": memory.retention_days,
         }
 
     @app.post("/api/conversations", status_code=201)
-    def create_conversation(payload: ConversationCreate) -> dict[str, object]:
+    def create_conversation(
+        payload: ConversationCreate, request: Request
+    ) -> dict[str, object]:
         provider = payload.provider or app_settings.joseph_default_provider
-        conversation = store.create(title=payload.title, provider=provider)
+        conversation = store.create(
+            title=payload.title, provider=provider, owner=_owner(request)
+        )
         return _conversation_dict(conversation)
 
     @app.get("/api/conversations/{conversation_id}")
-    def get_conversation(conversation_id: str) -> dict[str, object]:
-        conversation = _require_conversation(store, conversation_id)
+    def get_conversation(conversation_id: str, request: Request) -> dict[str, object]:
+        conversation = _require_conversation(store, conversation_id, _owner(request))
         return _conversation_dict(conversation)
 
     @app.delete("/api/conversations/{conversation_id}", status_code=204)
-    def delete_conversation(conversation_id: str) -> None:
-        if not store.delete(conversation_id):
+    def delete_conversation(conversation_id: str, request: Request) -> None:
+        if not store.delete(conversation_id, _owner(request)):
             raise HTTPException(status_code=404, detail="Conversation not found.")
 
     @app.delete("/api/conversations")
-    def delete_all_conversations() -> dict[str, int]:
-        return {"deleted": store.clear()}
+    def delete_all_conversations(request: Request) -> dict[str, int]:
+        return {"deleted": store.clear(_owner(request))}
 
     @app.get("/api/documents")
     def list_documents() -> dict[str, object]:
@@ -335,9 +430,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post(
         "/api/conversations/{conversation_id}/messages", response_model=ChatResponse
     )
-    def send_message(conversation_id: str, payload: ChatRequest) -> ChatResponse:
+    def send_message(
+        conversation_id: str, payload: ChatRequest, request: Request
+    ) -> ChatResponse:
         _require_agent_mode(app_settings, payload.agent)
-        conversation = _require_conversation(store, conversation_id)
+        owner = _owner(request)
+        conversation = _require_conversation(store, conversation_id, owner)
         provider = payload.provider or conversation.provider
         try:
             model = providers.resolve(provider, app_settings)
@@ -353,16 +451,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             agent=payload.agent,
         )
         retrieval = retrieve(knowledge, provider, payload.message, app_settings)
+        memory = preferences.memory(app_settings)
         messages = _build_messages(
             store,
             conversation,
             payload.message,
-            app_settings.joseph_history_limit,
+            memory.history_limit,
             base_prompt=_prompt_for(app_settings, context),
             knowledge_context=retrieval.context,
+            owner=owner,
         )
         user_message = store.add_message(
-            conversation.id, "user", payload.message, provider=provider
+            conversation.id, "user", payload.message, provider=provider, owner=owner
         )
         if user_message is None:
             raise HTTPException(status_code=404, detail="Conversation not found.")
@@ -385,6 +485,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             provider=provider,
             model=model,
             sources=retrieval.sources or None,
+            owner=owner,
         )
         return ChatResponse(
             conversation_id=conversation.id,
@@ -398,9 +499,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.post("/api/conversations/{conversation_id}/messages/stream")
-    def stream_message(conversation_id: str, payload: ChatRequest) -> StreamingResponse:
+    def stream_message(
+        conversation_id: str, payload: ChatRequest, request: Request
+    ) -> StreamingResponse:
         _require_agent_mode(app_settings, payload.agent)
-        conversation = _require_conversation(store, conversation_id)
+        owner = _owner(request)
+        conversation = _require_conversation(store, conversation_id, owner)
         provider = payload.provider or conversation.provider
         try:
             model = providers.resolve(provider, app_settings)
@@ -416,16 +520,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             agent=payload.agent,
         )
         retrieval = retrieve(knowledge, provider, payload.message, app_settings)
+        memory = preferences.memory(app_settings)
         messages = _build_messages(
             store,
             conversation,
             payload.message,
-            app_settings.joseph_history_limit,
+            memory.history_limit,
             base_prompt=_prompt_for(app_settings, context),
             knowledge_context=retrieval.context,
+            owner=owner,
         )
         user_message = store.add_message(
-            conversation.id, "user", payload.message, provider=provider
+            conversation.id, "user", payload.message, provider=provider, owner=owner
         )
         if user_message is None:
             raise HTTPException(status_code=404, detail="Conversation not found.")
@@ -479,6 +585,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 provider=provider,
                 model=model,
                 sources=retrieval.sources or None,
+                owner=owner,
             )
             completed = True
             yield _sse(
@@ -499,11 +606,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/conversations/{conversation_id}/research")
     def research_conversation(
-        conversation_id: str, payload: ChatRequest
+        conversation_id: str, payload: ChatRequest, request: Request
     ) -> StreamingResponse:
         if not app_settings.joseph_research_enabled:
             raise HTTPException(status_code=404, detail="Deep research is not enabled.")
-        conversation = _require_conversation(store, conversation_id)
+        owner = _owner(request)
+        conversation = _require_conversation(store, conversation_id, owner)
         provider = payload.provider or conversation.provider
         try:
             model = providers.resolve(provider, app_settings)
@@ -523,7 +631,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
         user_message = store.add_message(
-            conversation.id, "user", payload.message, provider=provider
+            conversation.id, "user", payload.message, provider=provider, owner=owner
         )
         if user_message is None:
             raise HTTPException(status_code=404, detail="Conversation not found.")
@@ -574,6 +682,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 provider=provider,
                 model=model,
                 sources=sources or None,
+                owner=owner,
             )
             completed = True
             yield _sse(
@@ -591,6 +700,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.get("/api/memory")
+    def memory(request: Request) -> dict[str, object]:
+        return _memory_payload(
+            app_settings, preferences, store, knowledge, _owner(request)
+        )
+
+    @app.patch("/api/memory")
+    def update_memory(payload: MemoryUpdate, request: Request) -> dict[str, object]:
+        try:
+            memory = preferences.set_memory(
+                app_settings,
+                history_limit=payload.history_limit,
+                retention_days=payload.retention_days,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        store.purge_expired(memory.retention_days)
+        return _memory_payload(
+            app_settings, preferences, store, knowledge, _owner(request)
+        )
+
+    @app.delete("/api/memory")
+    def clear_memory(request: Request) -> dict[str, int]:
+        return {"deleted": store.clear(_owner(request))}
+
+    @app.get("/api/admin/overview")
+    def admin_overview(request: Request) -> dict[str, object]:
+        _require_admin(app_settings, request)
+        return _admin_payload(
+            app,
+            app_settings,
+            store,
+            knowledge,
+            workspace,
+            sandbox,
+            integrations,
+            preferences,
+        )
+
+    @app.delete("/api/admin/conversations")
+    def admin_clear_conversations(request: Request) -> dict[str, int]:
+        _require_admin(app_settings, request)
+        return {"deleted": store.clear_all()}
+
+    @app.delete("/api/admin/documents")
+    def admin_clear_documents(request: Request) -> dict[str, int]:
+        _require_admin(app_settings, request)
+        return {"deleted": knowledge.clear()}
 
     @app.post("/api/chat", response_model=StatelessChatResponse)
     def chat(payload: ChatRequest) -> StatelessChatResponse:
@@ -651,16 +809,45 @@ def _prompt_for(settings: Settings, context: ToolContext) -> str:
     return prompt
 
 
-async def _purge_loop(store: ConversationStore, retention_days: int) -> None:
+async def _purge_loop(
+    store: ConversationStore,
+    preferences: PreferenceStore,
+    settings: Settings,
+) -> None:
     while True:
         await asyncio.sleep(3600)
-        await asyncio.to_thread(store.purge_expired, retention_days)
+        memory = await asyncio.to_thread(preferences.memory, settings)
+        await asyncio.to_thread(store.purge_expired, memory.retention_days)
+
+
+def _owner(request: Request) -> str:
+    return getattr(request.state, "session_id", "local")
+
+
+def _require_admin(settings: Settings, request: Request) -> None:
+    token = settings.joseph_admin_token.strip()
+    if token:
+        provided = request.headers.get("X-Admin-Token", "")
+        if not hmac.compare_digest(provided, token):
+            raise HTTPException(status_code=401, detail="Admin token is invalid.")
+        return
+    if settings.joseph_access_password:
+        raise HTTPException(
+            status_code=403,
+            detail="Set JOSEPH_ADMIN_TOKEN to use the admin dashboard on a hosted instance.",
+        )
+    host = request.client.host if request.client else ""
+    if host not in {"127.0.0.1", "::1", "testclient"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Admin is available only on this machine.",
+        )
 
 
 def _require_conversation(
-    store: ConversationStore, conversation_id: str
+    store: ConversationStore, conversation_id: str, owner: str = "local"
 ) -> Conversation:
-    conversation = store.get(conversation_id)
+    conversation = store.get(conversation_id, owner)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
     return conversation
@@ -673,8 +860,9 @@ def _build_messages(
     history_limit: int,
     base_prompt: str,
     knowledge_context: str | None = None,
+    owner: str = "local",
 ) -> list[dict[str, str]]:
-    history = store.history(conversation.id, history_limit)
+    history = store.history(conversation.id, history_limit, owner)
     prompt = base_prompt
     if knowledge_context:
         prompt = f"{base_prompt}\n\n{knowledge_context}"
@@ -682,6 +870,18 @@ def _build_messages(
     messages.extend({"role": item.role, "content": item.content} for item in history)
     messages.append({"role": "user", "content": message})
     return messages
+
+
+def _summary_dict(summary) -> dict[str, object]:
+    return {
+        "id": summary.id,
+        "title": summary.title,
+        "provider": summary.provider,
+        "created_at": summary.created_at,
+        "updated_at": summary.updated_at,
+        "message_count": summary.message_count,
+        "last_message_at": summary.last_message_at,
+    }
 
 
 def _conversation_dict(conversation: Conversation) -> dict[str, object]:
@@ -716,6 +916,138 @@ def _message_dict(message: Message) -> dict[str, object]:
         "model": message.model,
         "sources": message.sources or [],
         "created_at": message.created_at,
+    }
+
+
+def _database_bytes(settings: Settings) -> int:
+    if settings.joseph_database_url:
+        return 0
+    try:
+        return settings.joseph_database_path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _knowledge_stats(knowledge: KnowledgeStore) -> dict[str, int]:
+    documents = knowledge.list()
+    return {
+        "documents": len(documents),
+        "chunks": sum(document.chunk_count for document in documents),
+        "bytes": sum(document.size for document in documents),
+    }
+
+
+def _memory_payload(
+    settings: Settings,
+    preferences: PreferenceStore,
+    store: ConversationStore,
+    knowledge: KnowledgeStore,
+    owner: str,
+) -> dict[str, object]:
+    memory = preferences.memory(settings)
+    stats = store.stats(owner)
+    return {
+        "settings": memory.as_dict(),
+        "retention_days": memory.retention_days,
+        "history_limit": memory.history_limit,
+        "stats": {
+            **stats,
+            "database_bytes": _database_bytes(settings),
+            "storage": "postgresql" if settings.joseph_database_url else "sqlite",
+        },
+        "knowledge": _knowledge_stats(knowledge),
+        "limits": {
+            "history_limit": {"min": 1, "max": 100},
+            "retention_days": {"min": 0, "max": 3650},
+        },
+    }
+
+
+def _admin_payload(
+    app: FastAPI,
+    settings: Settings,
+    store: ConversationStore,
+    knowledge: KnowledgeStore,
+    workspace: Workspace,
+    sandbox: Sandbox,
+    integrations: IntegrationRegistry,
+    preferences: PreferenceStore,
+) -> dict[str, object]:
+    stats = store.stats(None)
+    documents = knowledge.list()
+    memory = preferences.memory(settings)
+    workspace_bytes = 0
+    workspace_files = 0
+    workspace_error = None
+    try:
+        workspace.ensure()
+        workspace_bytes = workspace.size()
+        for _dirpath, _dirnames, filenames in os.walk(
+            workspace.root, followlinks=False
+        ):
+            workspace_files += len(filenames)
+        disk = shutil.disk_usage(str(workspace.root))
+        disk_total = disk.total
+        disk_free = disk.free
+    except (OSError, WorkspaceError) as exc:
+        workspace_error = str(exc)
+        disk_total = 0
+        disk_free = 0
+    load = os.getloadavg() if hasattr(os, "getloadavg") else (0.0, 0.0, 0.0)
+    started_at = getattr(app.state, "started_at", time.monotonic())
+    return {
+        "app": {
+            "name": settings.app_name,
+            "version": app.version,
+            "public_url": settings.joseph_public_url,
+            "uptime_seconds": max(0.0, time.monotonic() - started_at),
+        },
+        "storage": {
+            "backend": "postgresql" if settings.joseph_database_url else "sqlite",
+            "database_bytes": _database_bytes(settings),
+            **stats,
+        },
+        "knowledge": _knowledge_stats(knowledge),
+        "workspace": {
+            "path": str(workspace.root),
+            "bytes": workspace_bytes,
+            "files": workspace_files,
+            "max_bytes": workspace.max_bytes,
+            "error": workspace_error,
+        },
+        "providers": {
+            "default": settings.joseph_default_provider,
+            "local_model": settings.ollama_model,
+            "cloud_model": settings.openai_model,
+            "cloud_configured": bool(settings.openai_api_key),
+        },
+        "capabilities": {
+            "tools": settings.joseph_tools_enabled,
+            "tool_names": available_tool_names(settings),
+            "agent": settings.joseph_agent_enabled,
+            "sandbox": sandbox.backend(),
+            "integrations": integrations.names(),
+            "search": settings.joseph_search_provider,
+            "web_search": web_search_ready(settings),
+            "academic_search": settings.joseph_academic_search_enabled,
+            "research": settings.joseph_research_enabled,
+            "knowledge": settings.joseph_knowledge_enabled,
+            "voice": "browser",
+        },
+        "memory": memory.as_dict(),
+        "access": {"required": bool(settings.joseph_access_password)},
+        "admin": {"configured": bool(settings.joseph_admin_token)},
+        "system": {
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "load_1m": load[0],
+            "disk_total_bytes": disk_total,
+            "disk_free_bytes": disk_free,
+        },
+        "recent_conversations": [
+            _summary_dict(summary) for summary in store.list_all(8)
+        ],
+        "recent_documents": [_document_dict(document) for document in documents[:8]],
     }
 
 

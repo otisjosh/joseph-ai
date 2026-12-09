@@ -2,9 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>JOSEPH — Universal AI Assistant</title>
-  <meta name="description" content="A local-first AI assistant with persistent conversation memory and a private knowledge base.">
+  <meta name="description" content="JOSEPH is a private AI workspace for thinking, researching, creating, and getting work done.">
+  <meta name="theme-color" content="#f5f0e6">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="JOSEPH">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
@@ -13,14 +20,15 @@
 <body>
   <div class="grain" aria-hidden="true"></div>
 
-  <div class="app">
-    <aside class="rail" id="rail" aria-label="Conversation archive">
+  <div class="app-shell">
+    <aside class="sidebar" id="rail" aria-label="Workspace navigation">
       <header class="brand">
         <span class="mark" aria-hidden="true">J</span>
         <div class="brand-text">
           <h1>JOSEPH</h1>
           <p>Universal assistant</p>
         </div>
+        <button class="sidebar-close" id="sidebar-close" type="button" aria-label="Close navigation">×</button>
       </header>
 
       <button class="new-chat" id="new-chat" type="button">
@@ -28,53 +36,47 @@
         <span class="plus" aria-hidden="true">+</span>
       </button>
 
-      <div class="rail-label">
-        <span>Archive</span>
-        <span id="count" class="count">0</span>
-      </div>
-
-      <nav class="conversations" id="conversations" aria-label="Saved conversations"></nav>
-
-      <div class="rail-label">
-        <span>Knowledge</span>
-        <span id="knowledge-count" class="count">0</span>
-      </div>
-
-      <div class="knowledge">
-        <button class="add-document" id="add-document" type="button">
-          <span>Add document</span>
-          <span aria-hidden="true">+</span>
+      <nav class="primary-nav" aria-label="Main sections">
+        <button class="nav-item active" type="button" data-view="chat" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v11H9l-5 3v-14z"/><path d="M8 9.5h8M8 12.5h5"/></svg>
+          <span>Conversation</span><kbd>1</kbd>
         </button>
-        <input id="document-input" type="file" accept=".pdf,.txt,.md,.markdown,.csv,.json,.log" multiple hidden>
-        <ul class="documents" id="documents" aria-label="Knowledge documents"></ul>
-        <p class="knowledge-note" id="knowledge-note">Notes, transcripts, and references.</p>
+        <button class="nav-item" type="button" data-view="voice">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          <span>Voice</span><kbd>2</kbd>
+        </button>
+        <button class="nav-item" type="button" data-view="memory">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a4 4 0 0 0-4 4v1a3 3 0 0 0-1 5.8V16a4 4 0 0 0 4 4h1V3z"/><path d="M12 3a4 4 0 0 1 4 4v1a3 3 0 0 1 1 5.8V16a4 4 0 0 1-4 4h-1V3z"/></svg>
+          <span>Memory</span><kbd>3</kbd>
+        </button>
+        <button class="nav-item" type="button" data-view="admin">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+          <span>Admin</span><kbd>4</kbd>
+        </button>
+      </nav>
+
+      <div class="sidebar-scroll">
+        <div class="rail-label">
+          <span>Recent</span>
+          <span id="count" class="count">0</span>
+        </div>
+        <nav class="conversations" id="conversations" aria-label="Saved conversations"></nav>
       </div>
 
-      <div class="rail-label">
-        <span>Voice</span>
-        <span id="voice-status" class="count">off</span>
-      </div>
-
-      <div class="voice">
-        <label class="voice-toggle">
-          <input type="checkbox" id="voice-enabled">
-          <span>Speak replies</span>
-        </label>
-        <label class="voice-field" for="voice-select">Voice</label>
-        <select id="voice-select" aria-label="Spoken reply voice"></select>
-        <label class="voice-field" for="voice-rate">Rate <span id="voice-rate-value">1.0×</span></label>
-        <input type="range" id="voice-rate" min="0.7" max="1.5" step="0.05" value="1" aria-label="Speech rate">
-        <button class="voice-test" id="voice-test" type="button">Test voice</button>
-        <p class="voice-note" id="voice-note" aria-live="polite">Browser speech. Audio may be processed by your browser vendor.</p>
-      </div>
-
-      <footer class="rail-footer">
+      <footer class="sidebar-footer">
         <div class="status">
           <span class="status-dot" id="status-dot" aria-hidden="true"></span>
           <span id="status-text">Checking provider…</span>
         </div>
         <p id="retention-note">Conversations stay on this machine.</p>
+        <div class="sidebar-actions">
+          <button class="ghost-button" id="install-app" type="button" hidden>Install app</button>
+          <a class="ghost-button" href="/download">Get the app</a>
+          <button class="ghost-button" id="share-app" type="button">Share</button>
+        </div>
         <button class="link-danger" id="clear-all" type="button">Delete all conversations</button>
+        <button class="link-danger" id="logout" type="button" hidden>Sign out</button>
+        <span class="version-note" id="version-note">JOSEPH 0.14</span>
       </footer>
     </aside>
 
@@ -82,59 +84,236 @@
 
     <main class="main">
       <header class="topbar">
-        <button class="menu" id="menu" type="button" aria-label="Open conversation archive" aria-expanded="false">
+        <button class="menu" id="menu" type="button" aria-label="Open navigation" aria-expanded="false">
           <span></span><span></span>
         </button>
-        <div class="provider-switch" role="group" aria-label="AI provider">
-          <button type="button" data-provider="local" class="active">Local</button>
-          <button type="button" data-provider="cloud">Cloud</button>
+        <div class="page-heading">
+          <span class="eyebrow" id="page-eyebrow">Workspace</span>
+          <h1 id="page-title">Conversation</h1>
         </div>
-        <div class="model-chip" id="model-chip">—</div>
-      </header>
-
-      <section class="thread" id="thread">
-        <div class="empty" id="empty">
-          <p class="kicker">Knowledge with integrity</p>
-          <h2>What are we<br><em>thinking through?</em></h2>
-          <p class="lede">JOSEPH remembers the thread of your work — on your machine, on your terms.</p>
-          <div class="prompts" id="prompts">
-            <button type="button">Explain a hard idea simply</button>
-            <button type="button">Draft a plan for my week</button>
-            <button type="button" data-agent="true">Review this piece of code</button>
-            <button type="button" data-research="true">Research a question with me</button>
+        <div class="topbar-actions">
+          <div class="provider-switch" role="group" aria-label="AI provider">
+            <button type="button" data-provider="local" class="active">Local</button>
+            <button type="button" data-provider="cloud">Cloud</button>
           </div>
-        </div>
-        <div class="messages" id="messages" role="log" aria-live="polite"></div>
-      </section>
-
-      <form class="composer" id="composer" autocomplete="off">
-        <div class="composer-inner">
-          <textarea id="input" rows="1" maxlength="12000" placeholder="Ask JOSEPH anything…" aria-label="Message"></textarea>
-          <div class="composer-tools">
-            <button class="research-toggle" id="agent-toggle" type="button" aria-pressed="false" title="Use the workspace, Python sandbox, and approved integrations">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13 5l-2 14"/></svg>
-              <span>Agent</span>
-            </button>
-            <button class="research-toggle" id="research-toggle" type="button" aria-pressed="false" title="Plan searches and write a cited research brief">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2.2 5-4.8 2 2.2-5 4.8-2z"/></svg>
-              <span>Research</span>
-            </button>
-            <button class="voice-button" id="mic" type="button" aria-label="Start voice input" aria-pressed="false" title="Voice input">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
-            </button>
-            <button class="voice-button" id="speak-toggle" type="button" aria-label="Read replies aloud" aria-pressed="false" title="Read replies aloud">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8a5 5 0 0 1 0 8"/></svg>
-            </button>
-          </div>
-          <button class="send" id="send" type="submit" aria-label="Send message">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 5l7 7-7 7"/></svg>
+          <div class="model-chip" id="model-chip">—</div>
+          <button class="icon-button install-top" id="install-app-top" type="button" hidden aria-label="Install app" title="Install app">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 20h14"/></svg>
+          </button>
+          <button class="icon-button" id="share-app-top" type="button" aria-label="Share app" title="Share this app">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4M8.6 13.5l6.8 4"/></svg>
           </button>
         </div>
-        <div class="composer-foot">
-          <span>Enter to send · Shift + Enter for a new line</span>
-          <span id="char-count" class="char-count"></span>
-        </div>
-      </form>
+      </header>
+
+      <div class="views">
+        <section class="view chat-view" id="view-chat" data-view="chat">
+          <section class="thread" id="thread">
+            <div class="empty" id="empty">
+              <p class="kicker">Knowledge with integrity</p>
+              <h2>What are we<br><em>thinking through?</em></h2>
+              <p class="lede">A private workspace for your questions, research, files, and unfinished ideas.</p>
+              <div class="prompts" id="prompts">
+                <button type="button"><span class="prompt-index">01</span><span>Explain a hard idea simply</span></button>
+                <button type="button"><span class="prompt-index">02</span><span>Draft a plan for my week</span></button>
+                <button type="button" data-agent="true"><span class="prompt-index">03</span><span>Review this piece of code</span></button>
+                <button type="button" data-research="true"><span class="prompt-index">04</span><span>Research a question with me</span></button>
+              </div>
+              <div class="empty-meta">
+                <span>Private by default</span>
+                <span>Memory you control</span>
+                <span>Voice ready</span>
+              </div>
+            </div>
+            <div class="messages" id="messages" role="log" aria-live="polite"></div>
+          </section>
+
+          <form class="composer" id="composer" autocomplete="off">
+            <div class="composer-inner">
+              <textarea id="input" rows="1" maxlength="12000" placeholder="Ask JOSEPH anything…" aria-label="Message"></textarea>
+              <div class="composer-tools">
+                <button class="mode-toggle" id="agent-toggle" type="button" aria-pressed="false" title="Use the workspace, Python sandbox, and approved integrations">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13 5l-2 14"/></svg>
+                  <span>Agent</span>
+                </button>
+                <button class="mode-toggle" id="research-toggle" type="button" aria-pressed="false" title="Plan searches and write a cited research brief">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2.2 5-4.8 2 2.2-5 4.8-2z"/></svg>
+                  <span>Research</span>
+                </button>
+                <button class="voice-button" id="mic" type="button" aria-label="Start voice input" aria-pressed="false" title="Voice input">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                </button>
+                <button class="voice-button" id="speak-toggle" type="button" aria-label="Read replies aloud" aria-pressed="false" title="Read replies aloud">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8a5 5 0 0 1 0 8"/></svg>
+                </button>
+              </div>
+              <button class="send" id="send" type="submit" aria-label="Send message">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 5l7 7-7 7"/></svg>
+              </button>
+            </div>
+            <div class="composer-foot">
+              <span>Enter to send · Shift + Enter for a new line</span>
+              <span id="char-count" class="char-count"></span>
+            </div>
+          </form>
+        </section>
+
+        <section class="view voice-view" id="view-voice" data-view="voice" hidden>
+          <div class="view-intro voice-intro">
+            <div>
+              <p class="eyebrow">Voice conversation</p>
+              <h2>Speak naturally.<br><em>JOSEPH listens.</em></h2>
+              <p class="lede">Use your microphone for a hands-free conversation. Speech is handled by your browser; audio is not stored by JOSEPH.</p>
+            </div>
+            <div class="voice-status-pill"><span class="status-dot" aria-hidden="true"></span><span id="voice-status">off</span></div>
+          </div>
+
+          <div class="voice-layout">
+            <section class="voice-stage panel">
+              <div class="voice-orb-wrap">
+                <div class="voice-rings" aria-hidden="true"><span></span><span></span><span></span></div>
+                <button class="voice-orb" id="voice-orb" type="button" aria-label="Start voice conversation">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                  <span id="voice-orb-label">Tap to speak</span>
+                </button>
+              </div>
+              <p class="voice-live" id="voice-live">Your words will appear here as you speak.</p>
+              <div class="voice-actions">
+                <button class="primary-button" id="voice-send" type="button" disabled>Send to JOSEPH</button>
+                <label class="check-line"><input type="checkbox" id="voice-handsfree"> Hands-free</label>
+                <button class="ghost-button" id="voice-clear" type="button">Clear</button>
+              </div>
+              <div class="voice-messages" id="voice-messages" role="log" aria-live="polite"></div>
+            </section>
+
+            <aside class="voice-panel panel">
+              <div class="panel-heading"><span class="eyebrow">Voice settings</span><h3>How JOSEPH sounds</h3></div>
+              <label class="switch-line">
+                <span><strong>Speak replies</strong><small>Read answers aloud after each turn.</small></span>
+                <input type="checkbox" id="voice-enabled">
+              </label>
+              <label class="field-label" for="voice-select">Voice</label>
+              <select id="voice-select" aria-label="Spoken reply voice"></select>
+              <label class="field-label" for="voice-rate">Rate <span id="voice-rate-value">1.0×</span></label>
+              <input type="range" id="voice-rate" min="0.7" max="1.5" step="0.05" value="1" aria-label="Speech rate">
+              <button class="secondary-button" id="voice-test" type="button">Test voice</button>
+              <p class="hint" id="voice-note">Browser speech. Audio may be processed by your browser vendor.</p>
+            </aside>
+          </div>
+        </section>
+
+        <section class="view memory-view" id="view-memory" data-view="memory" hidden>
+          <div class="view-intro">
+            <div>
+              <p class="eyebrow">Memory &amp; knowledge</p>
+              <h2>What JOSEPH keeps.</h2>
+              <p class="lede">Control how much conversation history JOSEPH carries forward, how long it stays, and what it can retrieve from your documents.</p>
+            </div>
+            <button class="ghost-button" id="memory-refresh" type="button">Refresh</button>
+          </div>
+
+          <div class="stats-grid" id="memory-stats" aria-live="polite"></div>
+
+          <div class="split-grid">
+            <section class="panel">
+              <div class="panel-heading"><span class="eyebrow">Conversation memory</span><h3>Shape the thread</h3></div>
+              <form id="memory-form">
+                <label class="field-label" for="memory-history">History depth <output id="memory-history-value">20 messages</output></label>
+                <input type="range" id="memory-history" min="1" max="100" step="1" value="20">
+                <p class="hint">How many recent messages JOSEPH sends back to the model with each turn.</p>
+                <label class="field-label" for="memory-retention">Keep conversations</label>
+                <select id="memory-retention">
+                  <option value="0">Until I delete them</option>
+                  <option value="7">7 days</option>
+                  <option value="30">30 days</option>
+                  <option value="90">90 days</option>
+                  <option value="365">1 year</option>
+                  <option value="3650">10 years</option>
+                </select>
+                <div class="form-actions">
+                  <button class="primary-button" id="memory-save" type="submit">Save memory settings</button>
+                  <button class="danger-button" id="memory-clear" type="button">Delete all conversations</button>
+                </div>
+                <p class="hint" id="memory-note" aria-live="polite"></p>
+              </form>
+            </section>
+
+            <section class="panel">
+              <div class="panel-heading">
+                <span class="eyebrow">Knowledge base</span>
+                <h3>Your reference shelf</h3>
+              </div>
+              <div class="knowledge">
+                <button class="add-document" id="add-document" type="button">
+                  <span>Add document</span>
+                  <span aria-hidden="true">+</span>
+                </button>
+                <input id="document-input" type="file" accept=".pdf,.txt,.md,.markdown,.csv,.json,.log" multiple hidden>
+                <div class="knowledge-summary"><span id="knowledge-count">0</span> documents</div>
+                <ul class="documents" id="documents" aria-label="Knowledge documents"></ul>
+                <p class="hint" id="knowledge-note">Notes, transcripts, and references.</p>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section class="view admin-view" id="view-admin" data-view="admin" hidden>
+          <div class="view-intro">
+            <div>
+              <p class="eyebrow">Operations</p>
+              <h2>Administration.</h2>
+              <p class="lede">Inspect storage, provider readiness, memory policy, and the capabilities running in this instance.</p>
+            </div>
+            <button class="ghost-button" id="admin-refresh" type="button" hidden>Refresh</button>
+          </div>
+
+          <section class="panel admin-gate" id="admin-gate">
+            <div class="panel-heading"><span class="eyebrow">Protected area</span><h3>Unlock the dashboard</h3></div>
+            <p class="hint">Admin access is protected. Enter the server's admin token to view operational data. The token is kept only for this browser tab.</p>
+            <form id="admin-token-form" class="inline-form">
+              <label class="field-label" for="admin-token">Admin token</label>
+              <input id="admin-token" type="password" autocomplete="current-password" placeholder="Paste the admin token">
+              <button class="primary-button" type="submit">Unlock dashboard</button>
+            </form>
+            <p class="hint" id="admin-note" aria-live="polite"></p>
+          </section>
+
+          <div id="admin-content" hidden>
+            <div class="stats-grid" id="admin-stats"></div>
+            <div class="admin-grid">
+              <section class="panel">
+                <div class="panel-heading"><span class="eyebrow">Runtime</span><h3>System</h3></div>
+                <div class="detail-list" id="admin-system"></div>
+              </section>
+              <section class="panel">
+                <div class="panel-heading"><span class="eyebrow">Features</span><h3>Capabilities</h3></div>
+                <div class="detail-list" id="admin-capabilities"></div>
+              </section>
+              <section class="panel">
+                <div class="panel-heading"><span class="eyebrow">Activity</span><h3>Recent conversations</h3></div>
+                <div class="recent-list" id="admin-recent"></div>
+              </section>
+              <section class="panel">
+                <div class="panel-heading"><span class="eyebrow">Library</span><h3>Recent documents</h3></div>
+                <div class="recent-list" id="admin-docs"></div>
+              </section>
+            </div>
+            <div class="admin-actions">
+              <button class="danger-button" id="admin-clear" type="button">Delete all conversations</button>
+              <button class="ghost-button" id="admin-logout" type="button">Forget token</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <nav class="mobile-nav" aria-label="Mobile navigation">
+        <button type="button" class="active" data-view="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v11H9l-5 3v-14z"/></svg><span>Chat</span></button>
+        <button type="button" data-view="voice"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Voice</span></button>
+        <button type="button" data-view="memory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a4 4 0 0 0-4 4v1a3 3 0 0 0-1 5.8V16a4 4 0 0 0 4 4h1V3z"/><path d="M12 3a4 4 0 0 1 4 4v1a3 3 0 0 1 1 5.8V16a4 4 0 0 1-4 4h-1V3z"/></svg><span>Memory</span></button>
+        <button type="button" data-view="admin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Admin</span></button>
+      </nav>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
     </main>
   </div>
 
